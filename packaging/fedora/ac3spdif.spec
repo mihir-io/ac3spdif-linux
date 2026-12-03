@@ -7,8 +7,8 @@
 %global appid org.ac3spdif.App
 
 Name:           ac3spdif
-Version:        0.1.1
-Release:        1%{?dist}
+Version:        0.1.0
+Release:        2%{?dist}
 Summary:        Dolby Digital Live and DTS Connect for Linux
 License:        MIT
 URL:            https://github.com/mihir-io/ac3spdif-linux
@@ -77,8 +77,8 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/%{appid}.metainfo.xml
 %{_metainfodir}/%{appid}.metainfo.xml
 
 %changelog
-* Wed Dec 02 2026 Mihir Joshi <mihir3535@gmail.com> - 0.1.1-1
-- Build packages for Fedora 45
+* Wed Dec 02 2026 Mihir Joshi <mihir3535@gmail.com> - 0.1.0-2
+- Build package for Fedora 45
 
 * Sat Sep 26 2026 Mihir Joshi <mihir3535@gmail.com> - 0.1.0-1
 - First release

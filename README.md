@@ -213,8 +213,8 @@ box.
 environment so the result depends only on what the package declares:
 
 ```sh
-./scripts/package.sh rpm       # Fedora:        dist/ac3spdif-0.1.1-1.fc45.x86_64.rpm
-./scripts/package.sh deb       # Ubuntu/Debian: dist/ac3spdif_0.1.1_amd64.deb
+./scripts/package.sh rpm       # Fedora:        dist/ac3spdif-0.1.0-2.fc45.x86_64.rpm
+./scripts/package.sh deb       # Ubuntu/Debian: dist/ac3spdif_0.1.0_amd64.deb
 ./scripts/package.sh flatpak   # any distro:    dist/org.ac3spdif.App.flatpak
 
 sudo dnf install ./dist/ac3spdif-*.rpm

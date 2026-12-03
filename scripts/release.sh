@@ -20,7 +20,7 @@ TOKEN="${GITHUB_TOKEN:-}"
 git ls-remote --exit-code --tags origin "v$VERSION" >/dev/null ||
   { echo "tag v$VERSION is not on origin: git tag -a v$VERSION -m 'ac3spdif $VERSION' && git push origin v$VERSION" >&2; exit 1; }
 shopt -s nullglob
-ASSETS=(dist/ac3spdif-"$VERSION"-*.rpm dist/ac3spdif_"$VERSION"_*.deb dist/org.ac3spdif.App.flatpak)
+ASSETS=(dist/ac3spdif-"$VERSION"-*.rpm dist/ac3spdif_"$VERSION"_*.deb dist/org.ac3spdif.App*.flatpak)
 [ "${#ASSETS[@]}" -gt 0 ] || { echo "no release packages found in dist/: ./scripts/package.sh all" >&2; exit 1; }
 
 export TOKEN REPO VERSION NOTES
