@@ -19,10 +19,9 @@ TOKEN="${GITHUB_TOKEN:-}"
 [ -r "$NOTES" ] || { echo "missing $NOTES" >&2; exit 1; }
 git ls-remote --exit-code --tags origin "v$VERSION" >/dev/null ||
   { echo "tag v$VERSION is not on origin: git tag -a v$VERSION -m 'ac3spdif $VERSION' && git push origin v$VERSION" >&2; exit 1; }
+shopt -s nullglob
 ASSETS=(dist/ac3spdif-"$VERSION"-*.rpm dist/ac3spdif_"$VERSION"_*.deb dist/org.ac3spdif.App.flatpak)
-for asset in "${ASSETS[@]}"; do
-  [ -r "$asset" ] || { echo "missing $asset: ./scripts/package.sh all" >&2; exit 1; }
-done
+[ "${#ASSETS[@]}" -gt 0 ] || { echo "no release packages found in dist/: ./scripts/package.sh all" >&2; exit 1; }
 
 export TOKEN REPO VERSION NOTES
 python3 - "${ASSETS[@]}" <<'PY'

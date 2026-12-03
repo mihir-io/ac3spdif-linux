@@ -11,7 +11,7 @@
 # and fetches the builder and the runtime from Flathub the first time. The RPM
 # and deb declare their libraries (ffmpeg, PipeWire, ALSA, GLib, GTK, the
 # appindicator) so dnf and apt install them alongside; the Flatpak carries
-# them in its runtime. FEDORA=45 or UBUNTU=22.04 target another release.
+# them in its runtime. FEDORA=44 or UBUNTU=22.04 target another release.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -19,7 +19,7 @@ cd "$(dirname "$0")/.."
 NAME=ac3spdif
 VERSION=$(sed -n 's/.*AC3SPDIF_VERSION "\([0-9.]*\)".*/\1/p' src/engine/version.h)
 APP_ID=$(sed -n 's/.*AC3SPDIF_APP_ID "\([^"]*\)".*/\1/p' src/engine/version.h)
-FEDORA="${FEDORA:-44}"
+FEDORA="${FEDORA:-45}"
 UBUNTU="${UBUNTU:-24.04}"
 mkdir -p dist
 

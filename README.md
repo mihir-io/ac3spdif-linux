@@ -14,7 +14,7 @@ loopback device is created on demand instead of installed as a driver, the
 system output switches over and back automatically, and the sound server can be
 asked to hand over the hardware entirely.
 
-Targets Fedora 44 first; builds and runs unchanged on Ubuntu 24.04+, Debian 13
+Targets Fedora 44 and 45; builds and runs unchanged on Ubuntu 24.04+, Debian 13
 and Arch/Manjaro. Anything running PipeWire 1.0 or later will do.
 
 ## Two ways to run it
@@ -213,8 +213,8 @@ box.
 environment so the result depends only on what the package declares:
 
 ```sh
-./scripts/package.sh rpm       # Fedora:        dist/ac3spdif-0.1.0-1.fc44.x86_64.rpm
-./scripts/package.sh deb       # Ubuntu/Debian: dist/ac3spdif_0.1.0_amd64.deb
+./scripts/package.sh rpm       # Fedora:        dist/ac3spdif-0.1.1-1.fc45.x86_64.rpm
+./scripts/package.sh deb       # Ubuntu/Debian: dist/ac3spdif_0.1.1_amd64.deb
 ./scripts/package.sh flatpak   # any distro:    dist/org.ac3spdif.App.flatpak
 
 sudo dnf install ./dist/ac3spdif-*.rpm
@@ -223,7 +223,7 @@ flatpak install --user ./dist/org.ac3spdif.App.flatpak
 ```
 
 The RPM and the deb are built in Fedora and Ubuntu containers, so only podman
-is needed on the host (`FEDORA=45` or `UBUNTU=22.04` target another release).
+is needed on the host (`FEDORA=44` or `UBUNTU=22.04` target another release).
 Both declare every library they link, so `dnf` and `apt` install ffmpeg's
 libraries, PipeWire, ALSA, GLib, GTK and the appindicator alongside; nothing
 beyond the standard repositories is needed. The Flatpak is built with
@@ -231,8 +231,9 @@ beyond the standard repositories is needed. The Flatpak is built with
 whose ffmpeg carries the AC-3 and DTS encoders and the IEC 61937 muxer, and
 builds the appindicator stack in, so the bundle is self-contained. The
 packaging lives in `packaging/fedora`, `packaging/debian` and
-`packaging/flatpak`. `./scripts/release.sh` publishes the three as a GitHub
-release for the pushed tag, with the notes from `packaging/release-notes/`.
+`packaging/flatpak`. `./scripts/release.sh` publishes the available packages
+from `dist/` as a GitHub release for the pushed tag, with notes from
+`packaging/release-notes/`.
 
 Inside the Flatpak the command line is
 `flatpak run --command=ac3spdif org.ac3spdif.App …` and the probe is
