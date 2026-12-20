@@ -705,9 +705,7 @@ std::optional<NodeInfo> PwSession::find_node(const std::string& query, NodeRole 
 NodeInfo PwSession::create_virtual_sink(const std::string& name, const std::string& description,
                                         int channels, int sample_rate) {
     auto guard = lock();
-    std::string positions = "[";
-    for (const auto& p : channel_position_names(channels)) positions += " " + p;
-    positions += " ]";
+    const auto positions = pipewire_channel_positions(channels);
     pw_properties* props = pw_properties_new(
         PW_KEY_FACTORY_NAME, "support.null-audio-sink",
         PW_KEY_NODE_NAME, name.c_str(),
@@ -907,16 +905,26 @@ std::string PwSession::current_format(uint32_t node_id) {
 // --- ranking -----------------------------------------------------------------
 
 bool is_digital_port(const std::string& port_type) {
-    return port_type == "spdif" || port_type == "hdmi" || port_type == "hdmi-out"
-        || port_type == "displayport" || port_type == "iec958";
+    return port_type == "spdif" || port_type == "iec958" || is_hdmi_or_displayport(port_type);
+}
+
+bool is_hdmi_or_displayport(const std::string& port_type) {
+    return port_type == "hdmi" || port_type == "hdmi-out" || port_type == "displayport"
+        || port_type == "displayport-out" || port_type == "display-port";
 }
 
 std::string port_type_of(const Snapshot& snap, const NodeInfo& sink) {
-    if (const RouteInfo* route = snap.route_for(sink)) return route->port_type;
-    // A sink without routes: guess from the profile name PipeWire gave it.
-    std::string name = lower(sink.name);
+    const RouteInfo* route = snap.route_for(sink);
+    if (route && !route->port_type.empty() && route->port_type != "unknown")
+        return route->port_type;
+    // ACP puts the connector in the profile name. UCM can expose it as the
+    // ALSA PCM path instead, including DisplayPort over an hdmi: PCM.
+    std::string name = lower(sink.name + " " + sink.prop("device.profile.name") + " "
+                             + sink.prop("api.alsa.path") + (route ? " " + route->name : ""));
     if (name.find("iec958") != std::string::npos) return "spdif";
     if (name.find("hdmi") != std::string::npos) return "hdmi";
+    if (name.find("displayport") != std::string::npos || name.find("display-port") != std::string::npos)
+        return "displayport";
     return "";
 }
 
@@ -929,6 +937,7 @@ std::vector<RankedSink> ranked_bitstream_sinks(const Snapshot& snap, Codec codec
         std::string api = sink->api();
         if (api == "bluez5" || api == "raop" || api == "jack") continue;
         std::string port = port_type_of(snap, *sink);
+        if (needs_hdmi(codec) && !is_hdmi_or_displayport(port)) continue;
         const RouteInfo* route = snap.route_for(*sink);
         RankedSink ranked{*sink, 0, ""};
         if (sink->has_codec(codec)) {
@@ -937,7 +946,7 @@ std::vector<RankedSink> ranked_bitstream_sinks(const Snapshot& snap, Codec codec
         } else if (api == "alsa" && is_digital_port(port)) {
             ranked.score = 80;
             ranked.reason = "digital output, codec can be enabled";
-        } else if (allow_pcm_carrier && is_digital_port(port)) {
+        } else if (!needs_hdmi(codec) && allow_pcm_carrier && is_digital_port(port)) {
             ranked.score = 50;
             ranked.reason = "PCM carrier";
         } else {
@@ -956,8 +965,10 @@ std::vector<RankedSink> ranked_bitstream_sinks(const Snapshot& snap, Codec codec
 std::string capability_label(const Snapshot& snap, const NodeInfo& sink, Codec codec) {
     std::string port = port_type_of(snap, sink);
     std::string api = sink.api();
+    if (needs_hdmi(codec) && !is_hdmi_or_displayport(port)) return "✗ requires HDMI/DisplayPort";
     if (sink.has_codec(codec)) return "✓ passthrough";
     if (api == "alsa" && is_digital_port(port)) return "✓ passthrough (enable)";
+    if (needs_hdmi(codec)) return fmt("✗ no {} passthrough", codec_pipewire_name(codec));
     if (is_digital_port(port)) return "~ PCM carrier";
     if (api == "bluez5" || api == "raop") return "✗ " + api;
     if (sink.is_virtual()) return "✗ virtual";

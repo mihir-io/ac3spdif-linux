@@ -28,8 +28,8 @@ namespace {
 
 const char kUsage[] = R"(ac3spdif - real-time Dolby Digital Live / DTS Connect for Linux
 
-Captures all system audio from a virtual PipeWire sink, encodes it to AC-3 or
-DTS in real time, and bitstreams the result over S/PDIF or HDMI as an IEC 61937
+Captures all system audio from a virtual PipeWire sink, encodes it in real
+time, and bitstreams the result over S/PDIF or HDMI as an IEC 61937
 data burst, so the receiver decodes the surround mix itself.
 
 USAGE
@@ -39,22 +39,23 @@ USAGE
 OPTIONS
   --input <auto|name>   Capture source          (default: auto = a managed virtual sink)
                         A sink name captures its monitor; a source name captures it.
+  --native-sink         Receive PCM directly as a PipeWire playback device (auto input)
+  --sink-name <name>    Managed PipeWire device name (default: ac3spdif)
   --output <name>       Digital sink to stream to (default: best passthrough-capable sink)
   --output alsa:<pcm>   Direct ALSA transport, e.g. alsa:iec958:CARD=PCH,DEV=0
   --output none         Encode and discard - diagnose capture, claim no device
   --transport <mode>    passthrough | pcm | alsa (default: passthrough)
-  --codec <name>        ac3 | dts               (default: ac3)
-  --bitrate <rate>      Encoder bitrate         (default: per codec)
-                        AC-3 and DTS accept different values and the sets do
-                        not overlap; an unusable one is replaced with the codec
-                        default rather than failing to start.
-  --channels <n>        Channels to capture     (default: 6, encoded as at most 5.1)
+  --codec <name>        ac3 | dts | eac3 | truehd | dtshdma (default: ac3)
+  --dtshd-192           DTS-HD MA compatibility mode for direct ALSA HDMI
+                        (two-channel carrier, 24-bit stereo or 16-bit 5.1)
+  --bitrate <rate>      Lossy codecs only. Unsupported rates use the codec default.
+  --channels <n>        Channels to capture     (default: 6)
   --layout <layout>     ffmpeg channel layout   (default: derived from --channels)
   --rate <hz>           Sample rate             (default: 48000)
   --prebuffer <bursts>  Output ring slack       (default: 6)
   --latency <profile>   minimum | low | balanced | safe | maximum
   --max-drift <frames>  Max drift correction    (default: 8 = ~5200 ppm)
-  --device-buffer <n>   Sink-side buffer, frames (default: 512)
+  --device-buffer <n>   Output buffer in capture frames (default: 512)
   --capture-buffer <n>  Capture stream latency, frames (default: 256)
   --no-default          Do not make the virtual sink the system default
   --no-link-group       Do not ask PipeWire to clock capture from the output
@@ -82,8 +83,8 @@ TRANSPORTS
 
 LATENCY
   The output ring is the one latency knob worth turning. --latency picks a
-  size by name, --prebuffer sets it in bursts directly. A burst is one encoded
-  frame: 32 ms for AC-3, 10.7 ms for DTS at 48 kHz.
+  size by name, --prebuffer sets it in bursts directly. At 48 kHz a burst
+  takes 32 ms for AC-3/DD+, 20 ms for TrueHD or 10.7 ms for DTS.
 
     minimum    2 bursts   low        3 bursts   balanced   4 bursts
     safe       6 bursts   (default)  maximum   12 bursts
@@ -96,6 +97,12 @@ CODECS
   ac3   Dolby Digital. 1536 samples per frame in a 6144-byte burst.
   dts   DTS Coherent Acoustics via ffmpeg's experimental encoder. 512 samples
         per frame in a 2048-byte burst, a third of AC-3's latency per burst.
+  eac3    Dolby Digital Plus, up to 5.1, default 640k.
+  truehd  Dolby TrueHD, lossless up to 5.1.
+  dtshdma DTS-HD Master Audio, experimental 24-bit stereo, 5.1 or 7.1.
+  DD+ and lossless codecs require HDMI/DisplayPort passthrough or direct
+  ALSA HDMI. TrueHD and DTS-HD MA require 48 kHz capture. Use --output
+  none for an offline test.
 )";
 
 struct Arguments {
@@ -120,6 +127,7 @@ Arguments parse(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--input") c.input = need(i, "--input");
+        else if (arg == "--native-sink") c.native_sink = true;
         else if (arg == "--output") c.output = need(i, "--output");
         else if (arg == "--transport") {
             auto t = parse_transport(need(i, "--transport"));
@@ -127,9 +135,10 @@ Arguments parse(int argc, char** argv) {
             c.transport = *t;
         } else if (arg == "--codec") {
             auto codec = parse_codec(need(i, "--codec"));
-            if (!codec) throw Failure("--codec must be ac3 or dts");
+            if (!codec) throw Failure("unknown --codec (see --help)");
             c.codec = *codec;
-        } else if (arg == "--bitrate") c.bitrate = need(i, "--bitrate");
+        } else if (arg == "--dtshd-192") c.dtshd_192 = true;
+        else if (arg == "--bitrate") c.bitrate = need(i, "--bitrate");
         else if (arg == "--channels") c.channels = as_int(need(i, "--channels"), "--channels");
         else if (arg == "--layout") c.layout = need(i, "--layout");
         else if (arg == "--rate") c.sample_rate = as_int(need(i, "--rate"), "--rate");
@@ -180,6 +189,8 @@ void list_devices(const Config& config) {
     }
     std::printf("  Any sink above can be captured from its monitor by giving its name.\n");
     auto pcms = alsa_digital_pcms();
+    if (needs_hdmi(config.codec))
+        std::erase_if(pcms, [](const auto& pcm) { return !is_alsa_hdmi(pcm.name); });
     std::printf("\nALSA digital outputs (--output alsa:<name>):\n");
     if (pcms.empty()) std::printf("  none found\n");
     for (const auto& pcm : pcms) {
@@ -261,12 +272,15 @@ int run(const Config& config) {
             announced = true;
             std::fprintf(stderr, "capture : %s - %dch (%s) @ %d Hz\n", status.input_name.c_str(), config.channels,
                          config.channel_layout().c_str(), config.sample_rate);
-            std::fprintf(stderr, "encode  : %s %s, %s frames\n", codec_name(config.codec), config.effective_bitrate().c_str(),
+            std::fprintf(stderr, "encode  : %s %s, %s frames\n", codec_name(config.codec),
+                         lossless(config.codec) ? "lossless" : config.effective_bitrate().c_str(),
                          config.encode_layout().c_str());
             std::fprintf(stderr, "output  : %s (%s) - transport %s, %s\n", status.output_name.c_str(), status.stream.c_str(),
                          status.carrier.c_str(), status.format.c_str());
             if (!status.sink_format.empty()) std::fprintf(stderr, "sink    : negotiated %s\n", status.sink_format.c_str());
-            if (!config.dump_path.empty())
+            if (!config.dump_path.empty() && needs_hdmi(config.codec))
+                std::fprintf(stderr, "dump    : %s (HDMI IEC 61937 bursts)\n", config.dump_path.c_str());
+            else if (!config.dump_path.empty())
                 std::fprintf(stderr, "dump    : %s - decode with `ffmpeg -f spdif -i %s out.wav`\n", config.dump_path.c_str(), config.dump_path.c_str());
             std::fprintf(stderr, "running : bitstreaming %s - press Ctrl-C to stop\n", codec_name(config.codec));
         }
@@ -287,7 +301,7 @@ int run(const Config& config) {
             };
             row("capture", l.capture_frames, "stream quantum plus reported delay");
             row("pcm queue", l.pcm_ring_frames, "transient");
-            row(config.codec == Codec::AC3 ? "AC-3 frame" : "DTS frame", l.encoder_frames, "inherent to the format");
+            row("encoder block", l.encoder_frames, codec_short_name(config.codec));
             row("output ring", l.output_ring_frames, "what --prebuffer controls");
             row("device", l.device_frames, "reported by the output");
             std::fprintf(stderr, "latency : %-18s %6d frames  %6.1f ms   end to end\n", "TOTAL", l.total(),

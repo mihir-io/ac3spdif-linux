@@ -23,12 +23,21 @@ double position(float linear) { return (to_db(linear) - kFloorDb) / -kFloorDb; }
 
 }  // namespace
 
-StatusWindow::StatusWindow(GtkApplication* app) {
+StatusWindow::StatusWindow(GtkApplication* app, bool window_controls) {
     window_ = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(window_), fmt("ac3spdif {}", AC3SPDIF_VERSION).c_str());
     gtk_window_set_default_size(GTK_WINDOW(window_), 560, 640);
     gtk_window_set_icon_name(GTK_WINDOW(window_), AC3SPDIF_APP_ID);
-    g_signal_connect(window_, "delete-event", G_CALLBACK(gtk_widget_hide_on_delete), nullptr);
+    if (window_controls) {
+        settings_button_ = gtk_menu_button_new();
+        g_signal_connect(window_, "delete-event", G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer data) -> gboolean {
+            auto* self = static_cast<StatusWindow*>(data);
+            if (self->on_quit) self->on_quit();
+            return TRUE;
+        }), this);
+    } else {
+        g_signal_connect(window_, "delete-event", G_CALLBACK(gtk_widget_hide_on_delete), nullptr);
+    }
     build();
 }
 
@@ -36,6 +45,28 @@ void StatusWindow::build() {
     GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_container_set_border_width(GTK_CONTAINER(root), 16);
     gtk_container_add(GTK_CONTAINER(window_), root);
+
+    GtkWidget* actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    action_button_ = gtk_button_new_with_label("Start");
+    g_signal_connect_swapped(action_button_, "clicked", G_CALLBACK(+[](gpointer data) {
+        auto* self = static_cast<StatusWindow*>(data);
+        if (self->on_toggle) self->on_toggle();
+    }), this);
+    gtk_box_pack_start(GTK_BOX(actions), action_button_, FALSE, FALSE, 0);
+    if (settings_button_) {
+        gtk_button_set_label(GTK_BUTTON(settings_button_), "Settings");
+        gtk_box_pack_start(GTK_BOX(actions), settings_button_, FALSE, FALSE, 0);
+        GtkWidget* quit = gtk_button_new_with_label("Quit");
+        g_signal_connect_swapped(quit, "clicked", G_CALLBACK(+[](gpointer data) {
+            auto* self = static_cast<StatusWindow*>(data);
+            if (self->on_quit) self->on_quit();
+        }), this);
+        gtk_box_pack_end(GTK_BOX(actions), quit, FALSE, FALSE, 0);
+        for (GtkWidget* button : {action_button_, settings_button_, quit})
+            gtk_widget_set_size_request(button, 108, 40);
+        gtk_box_pack_start(GTK_BOX(root), actions, FALSE, FALSE, 0);
+        gtk_window_set_focus(GTK_WINDOW(window_), action_button_);
+    }
 
     GtkWidget* grid = gtk_grid_new();
     gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
@@ -96,13 +127,7 @@ void StatusWindow::build() {
     gtk_box_pack_start(GTK_BOX(latency_box), slider_note_, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(root), latency_box, FALSE, FALSE, 0);
 
-    action_button_ = gtk_button_new_with_label("Start");
-    gtk_widget_set_halign(action_button_, GTK_ALIGN_START);
-    g_signal_connect_swapped(action_button_, "clicked", G_CALLBACK(+[](gpointer data) {
-        auto* self = static_cast<StatusWindow*>(data);
-        if (self->on_toggle) self->on_toggle();
-    }), this);
-    gtk_box_pack_start(GTK_BOX(root), action_button_, FALSE, FALSE, 0);
+    if (!settings_button_) gtk_box_pack_start(GTK_BOX(root), actions, FALSE, FALSE, 0);
 
     GtkWidget* log_label = gtk_label_new("Log");
     gtk_widget_set_halign(log_label, GTK_ALIGN_START);
@@ -305,6 +330,10 @@ void StatusWindow::append_log(const std::string& line) {
 void StatusWindow::show() {
     gtk_window_present(GTK_WINDOW(window_));
     if (live_ && meter_timer_ == 0) meter_timer_ = g_timeout_add(33, meter_tick, this);
+}
+
+void StatusWindow::set_controls_menu(GtkWidget* menu) {
+    if (settings_button_) gtk_menu_button_set_popup(GTK_MENU_BUTTON(settings_button_), menu);
 }
 
 }  // namespace ac3spdif

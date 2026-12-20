@@ -18,7 +18,7 @@ namespace ac3spdif {
 
 class NullSink : public BitstreamSink {
 public:
-    NullSink(ByteRing& ring, int sample_rate) : ring_(ring), bytes_per_second_(sample_rate * 4.0) {}
+    NullSink(ByteRing& ring, int wire_rate) : ring_(ring), bytes_per_second_(wire_rate) {}
     ~NullSink() override { stop(); }
     void prepare() override {}
     void begin() override;

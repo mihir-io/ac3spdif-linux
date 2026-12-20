@@ -7,5 +7,5 @@ Exec=ac3spdif-app
 Icon=org.ac3spdif.App
 Terminal=false
 Categories=AudioVideo;Audio;
-Keywords=AC-3;AC3;DTS;Dolby;S/PDIF;SPDIF;TOSLINK;HDMI;bitstream;surround;5.1;
+Keywords=AC-3;AC3;DTS;Dolby;EAC3;TrueHD;DTS-HD;S/PDIF;SPDIF;TOSLINK;HDMI;bitstream;surround;5.1;7.1;
 StartupNotify=false

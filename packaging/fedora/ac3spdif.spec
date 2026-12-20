@@ -1,14 +1,14 @@
 # Built by ./scripts/package.sh rpm in a clean Fedora container. The shared
 # library dependencies (libavcodec and friends, libpipewire, alsa-lib, GLib,
 # GTK, libappindicator) are generated from the binaries, so `dnf install` of
-# the resulting RPM pulls them in. Fedora's ffmpeg-free carries the AC-3 and
-# DTS encoders and the IEC 61937 muxer; RPM Fusion is not needed.
+# the resulting RPM pulls them in. DD+ and TrueHD require a libavcodec
+# build with those encoders. ac3spdif-probe lists the available encoders.
 
 %global appid org.ac3spdif.App
 
 Name:           ac3spdif
-Version:        0.1.0
-Release:        2%{?dist}
+Version:        0.2.0
+Release:        1%{?dist}
 Summary:        Dolby Digital Live and DTS Connect for Linux
 License:        MIT
 URL:            https://github.com/mihir-io/ac3spdif-linux
@@ -39,10 +39,9 @@ Recommends:     wireplumber
 Suggests:       gnome-shell-extension-appindicator
 
 %description
-Captures all system audio, encodes it to AC-3 (Dolby Digital) or DTS in real
-time, and bitstreams the result out an S/PDIF or HDMI interface as an IEC 61937
-data burst, so a receiver decodes 5.1 itself instead of being handed stereo
-PCM. What sound cards on other platforms call Dolby Digital Live or DTS Connect.
+Captures system audio and encodes it in real time for a surround receiver.
+AC-3 and DTS Core work over S/PDIF or HDMI. HDMI also carries Dolby Digital
+Plus, Dolby TrueHD and experimental DTS-HD Master Audio up to 7.1.
 
 A virtual PipeWire sink becomes the system output; whatever plays into it is
 encoded in-process with ffmpeg's libraries and sent as a native passthrough
@@ -77,6 +76,17 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/%{appid}.metainfo.xml
 %{_metainfodir}/%{appid}.metainfo.xml
 
 %changelog
+* Sun Dec 20 2026 ac3spdif contributors - 0.2.0-1
+- Add an optional native PipeWire encoder sink and a per-launch preference
+- Support all five codecs with either native input or monitor capture
+
+* Sun Dec 20 2026 ac3spdif contributors - 0.1.0-4
+- Add DTS-HD MA compatibility mode for direct HDMI with 24-bit stereo or 16-bit 5.1
+
+* Sun Dec 20 2026 ac3spdif contributors - 0.1.0-3
+- Add Dolby Digital Plus, TrueHD and DTS-HD Master Audio over HDMI
+- Keep Plasma Bigscreen controls available in the status window
+
 * Wed Dec 02 2026 Mihir Joshi <mihir3535@gmail.com> - 0.1.0-2
 - Build package for Fedora 45
 

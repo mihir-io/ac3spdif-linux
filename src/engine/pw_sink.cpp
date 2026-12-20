@@ -31,7 +31,14 @@ const pw_stream_events stream_events = {
 };
 
 uint32_t spa_codec(Codec c) {
-    return c == Codec::AC3 ? SPA_AUDIO_IEC958_CODEC_AC3 : SPA_AUDIO_IEC958_CODEC_DTS;
+    switch (c) {
+        case Codec::AC3: return SPA_AUDIO_IEC958_CODEC_AC3;
+        case Codec::DTS: return SPA_AUDIO_IEC958_CODEC_DTS;
+        case Codec::EAC3: return SPA_AUDIO_IEC958_CODEC_EAC3;
+        case Codec::TrueHD: return SPA_AUDIO_IEC958_CODEC_TRUEHD;
+        case Codec::DTSHDMA: return SPA_AUDIO_IEC958_CODEC_DTSHD;
+    }
+    return SPA_AUDIO_IEC958_CODEC_UNKNOWN;
 }
 
 }  // namespace
@@ -56,7 +63,7 @@ void PwSink::prepare() {
                                sink_.display_name(), codec_name));
             if (!session_.enable_iec958_codecs(sink_, {codec_name}))
                 throw Failure(fmt("{} would not accept {} in its IEC 958 codec list. Choose a "
-                                  "different output, or use the PCM carrier or direct ALSA.",
+                                  "different output or use direct ALSA.",
                                   sink_.display_name(), codec_name));
             if (auto refreshed = session_.node_by_id(sink_.id)) sink_ = *refreshed;
         }
@@ -77,8 +84,9 @@ void PwSink::prepare() {
         PW_KEY_APP_NAME, "ac3spdif",
         PW_KEY_NODE_DONT_RECONNECT, "true",
         nullptr);
-    pw_properties_setf(props, PW_KEY_NODE_LATENCY, "%d/%d", config_.device_buffer_frames, config_.sample_rate);
-    pw_properties_setf(props, PW_KEY_NODE_RATE, "1/%d", config_.sample_rate);
+    pw_properties_setf(props, PW_KEY_NODE_LATENCY, "%d/%d", config_.carrier_buffer_frames(), config_.carrier_rate());
+    if (needs_hdmi(config_.codec)) pw_properties_set(props, "node.dont-fallback", "true");
+    pw_properties_setf(props, PW_KEY_NODE_RATE, "1/%d", config_.carrier_rate());
     if (sink_.serial) pw_properties_setf(props, PW_KEY_TARGET_OBJECT, "%" PRIu64, sink_.serial);
     else pw_properties_set(props, PW_KEY_TARGET_OBJECT, sink_.name.c_str());
     if (config_.link_group) pw_properties_set(props, PW_KEY_NODE_LINK_GROUP, "ac3spdif");
@@ -106,7 +114,7 @@ void PwSink::prepare() {
     } else {
         spa_audio_info_iec958 info = SPA_AUDIO_INFO_IEC958_INIT(
             .codec = static_cast<enum spa_audio_iec958_codec>(spa_codec(config_.codec)),
-            .rate = static_cast<uint32_t>(config_.sample_rate));
+            .rate = static_cast<uint32_t>(config_.carrier_rate()));
         params[0] = spa_format_audio_iec958_build(&b, SPA_PARAM_EnumFormat, &info);
     }
 
@@ -123,6 +131,7 @@ void PwSink::prepare() {
 
 void PwSink::wait_for_state(int wanted, const char* what) {
     for (int waited = 0;; ++waited) {
+        if (failed_.load()) throw Failure(error_);
         const char* err = nullptr;
         enum pw_stream_state state = pw_stream_get_state(stream_, &err);
         if (static_cast<int>(state) == wanted || state == PW_STREAM_STATE_STREAMING) return;
@@ -160,7 +169,7 @@ int64_t PwSink::device_delay_frames() {
     pw_time t{};
     if (pw_stream_get_time_n(stream_, &t, sizeof(t)) < 0 || t.rate.denom == 0) return 0;
     double seconds = static_cast<double>(t.delay) * t.rate.num / t.rate.denom;
-    return static_cast<int64_t>(seconds * config_.sample_rate) + static_cast<int64_t>(t.queued);
+    return static_cast<int64_t>(seconds * config_.carrier_rate()) + static_cast<int64_t>(t.queued);
 }
 
 std::string PwSink::sink_format() { return session_.current_format(sink_.id); }
@@ -170,7 +179,8 @@ std::string PwSink::sink_format() { return session_.current_format(sink_.id); }
 std::string PwSink::format_label() const {
     if (!format_label_.empty()) return format_label_;
     if (pcm_carrier_) return fmt("{} Hz S16LE 2ch (requested)", config_.sample_rate);
-    return fmt("{} Hz iec958 {} 2ch 16-bit (requested)", config_.sample_rate, codec_pipewire_name(config_.codec));
+    return fmt("{} Hz iec958 {} {}ch 16-bit (requested)", config_.carrier_rate(),
+               codec_pipewire_name(config_.codec), carrier_channels(config_.codec));
 }
 
 void PwSink::on_state_changed(int, int state, const char* error) {
@@ -189,7 +199,14 @@ void PwSink::on_param_changed(uint32_t id, const spa_pod* param) {
         spa_audio_info_iec958 info{};
         if (spa_format_audio_iec958_parse(param, &info) == 0) {
             const char* name = spa_debug_type_find_short_name(spa_type_audio_iec958_codec, info.codec);
-            format_label_ = fmt("{} Hz iec958 {} 2ch 16-bit", info.rate, name ? name : "?");
+            if (info.codec != spa_codec(config_.codec) || info.rate != static_cast<uint32_t>(config_.carrier_rate())) {
+                error_ = "PipeWire negotiated a different IEC 61937 codec or carrier rate";
+                failed_.store(true);
+                session_.signal();
+                return;
+            }
+            format_label_ = fmt("{} Hz iec958 {} {}ch 16-bit", info.rate, name ? name : "?",
+                                carrier_channels(config_.codec));
         }
     } else if (media_subtype == SPA_MEDIA_SUBTYPE_raw) {
         spa_audio_info_raw info{};
@@ -204,12 +221,13 @@ void PwSink::on_param_changed(uint32_t id, const spa_pod* param) {
 // interpretation: every byte of the IEC 61937 stream must reach the wire in
 // order and exactly once, or the receiver loses burst alignment.
 void PwSink::on_process() {
+    if (failed_.load()) return;
     pw_buffer* b = pw_stream_dequeue_buffer(stream_);
     if (!b) return;
     spa_buffer* buf = b->buffer;
     spa_data& d = buf->datas[0];
     if (d.data && d.chunk) {
-        const uint32_t stride = kCarrierBytesPerFrame;
+        const uint32_t stride = config_.carrier_stride();
         uint32_t frames = d.maxsize / stride;
         if (b->requested && b->requested < frames) frames = static_cast<uint32_t>(b->requested);
         uint32_t bytes = frames * stride;

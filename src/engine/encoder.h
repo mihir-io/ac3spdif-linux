@@ -12,8 +12,7 @@
 // last one adds one. A single dropped or duplicated sample at 48 kHz is
 // inaudible.
 //
-// libavformat's spdif muxer does the IEC 61937 framing, exactly as the ffmpeg
-// command line would, so a dumped stream decodes with `ffmpeg -f spdif`.
+// libavformat's spdif muxer does the IEC 61937 framing, including HDMI MAT.
 #pragma once
 
 #include <atomic>
@@ -33,10 +32,12 @@ struct AVIOContext;
 struct SwrContext;
 struct AVFrame;
 struct AVPacket;
+struct DtsMaContext;
 
 namespace ac3spdif {
 
 struct EncoderStats {
+    int first_burst_frames = 0;
     uint64_t blocks_fed = 0;
     uint64_t samples_dropped = 0;
     uint64_t samples_duplicated = 0;
@@ -69,6 +70,8 @@ private:
     void close_codec();
     void feed_loop();
     bool encode_block(const float* interleaved);
+    bool encode_frame(const float* interleaved);
+    bool mux_packet();
     size_t read_blocking(uint8_t* destination, size_t offset, size_t byte_count);
     int on_write(const uint8_t* data, int size);
     void fail(const std::string& message);
@@ -82,6 +85,7 @@ private:
     long deadband_;
 
     AVCodecContext* codec_ctx_ = nullptr;
+    DtsMaContext* ma_ = nullptr;
     AVFormatContext* format_ctx_ = nullptr;
     AVIOContext* avio_ = nullptr;
     SwrContext* swr_ = nullptr;

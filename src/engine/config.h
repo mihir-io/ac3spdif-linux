@@ -19,15 +19,10 @@ struct Failure : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// Which codec the bitstream carries.
-//
-// The choice changes the geometry of everything downstream. An AC-3 frame is
-// 1536 samples and rides in a 6144-byte IEC 61937 burst; a DTS Type I frame is
-// 512 samples in a 2048-byte burst. The output ring is measured, trimmed and
-// prebuffered in whole bursts, and a burst is the unit the receiver locks
-// onto, so that number propagates through the whole pipeline. Nothing here may
-// assume 1536.
-enum class Codec { AC3, DTS };
+// The output ring is measured and trimmed in whole IEC 61937 bursts.
+// A burst can carry multiple codec frames (24 access units for TrueHD).
+enum class Codec { AC3, DTS, EAC3, TrueHD, DTSHDMA };
+constexpr std::array kAllCodecs{Codec::AC3, Codec::DTS, Codec::EAC3, Codec::TrueHD, Codec::DTSHDMA};
 
 // How the burst reaches the hardware.
 //
@@ -46,29 +41,28 @@ enum class Codec { AC3, DTS };
 enum class Transport { Passthrough, Alsa, Pcm };
 
 // How much slack to keep in the output ring, traded against latency.
-// Quantised in whole bursts because a burst is exactly one encoded frame and
-// the ring can only be trimmed a whole burst at a time without destroying the
-// alignment the receiver locks onto.
+// Trim only whole bursts to preserve alignment at the receiver.
 enum class LatencyProfile { Minimum, Low, Balanced, Safe, Maximum };
 
 constexpr std::array<int, 3> kSupportedSampleRates{32000, 44100, 48000};
-// AC-3 and DTS top out at 5.1. 7.1 arrived with E-AC-3 and DTS-HD, which
-// S/PDIF does not carry to most receivers.
-constexpr int kMaxEncodedChannels = 6;
-constexpr int kCarrierBytesPerFrame = 4;   // two 16-bit IEC 60958 subframes
 constexpr const char* kDefaultVirtualSink = "ac3spdif";
 
 // --- codec facts -------------------------------------------------------------
-const char* codec_id(Codec c);                 // "ac3" | "dts"
+const char* codec_id(Codec c);
 const char* codec_name(Codec c);               // "Dolby Digital (AC-3)"
 const char* codec_short_name(Codec c);         // "AC-3"
 const char* codec_encoder_name(Codec c);       // libavcodec encoder name
 const char* codec_pipewire_name(Codec c);      // entry in a sink's iec958.codecs
-int frame_samples(Codec c);
+int frame_samples(Codec c);   // samples per libavcodec frame
+int burst_samples(Codec c);   // samples per channel at the capture rate
+bool needs_hdmi(Codec c);
+int carrier_channels(Codec c);
+int carrier_rate_factor(Codec c);
+bool lossless(Codec c);
 int burst_bytes(Codec c);
 const std::vector<std::string>& supported_bitrates(Codec c);
 const char* default_bitrate(Codec c);
-bool accepts_bitrate(Codec c, std::string_view bitrate);
+bool accepts_bitrate(Codec c, std::string_view bitrate, int sample_rate = 48000);
 // "640k" -> 640000. Returns 0 when unparsable.
 long bitrate_bps(std::string_view bitrate);
 // DTS accepts "5.1(side)" but not the back-channel "5.1"; AC-3 takes either.
@@ -115,25 +109,27 @@ int milliseconds(int bursts, int sample_rate, Codec c);
 // libavcodec's layouts of the same width, so the interleaved capture goes
 // straight into the encoder with no remapping in between.
 std::vector<std::string> channel_position_names(int channels);
+std::string pipewire_channel_positions(int channels);
 std::string channel_layout_name(int channels);   // "5.1", "stereo", ...
 
 struct Config {
-    // "auto" creates and captures the managed virtual sink; anything else
-    // names a PipeWire source or sink (a sink is captured from its monitor).
+    // "auto" owns a playback device. Other values name a source or monitor.
     std::string input = "auto";
+    bool native_sink = false; // receive PCM directly on the managed playback device
     // Empty picks the best passthrough-capable digital sink. "none" encodes and
     // discards. "alsa:<pcm>" or a bare ALSA PCM name selects the direct
     // transport.
     std::string output;
     Transport transport = Transport::Passthrough;
     Codec codec = Codec::AC3;
+    bool dtshd_192 = false; // Type IV on two HDMI carrier channels, direct ALSA
     int channels = 6;
     std::string layout;                 // explicit ffmpeg layout override
     std::string bitrate;                // empty = codec default
     int sample_rate = 48000;
     int prebuffer_bursts = 6;
     int max_drift_frames = 8;
-    // Sink-side buffer in frames: the PipeWire node latency of the output
+    // Sink-side buffer in capture frames: the PipeWire node latency of the output
     // stream, or the ALSA buffer. Small on purpose; the ring upstream does the
     // buffering, and it is the part whose size is a choice.
     int device_buffer_frames = 512;
@@ -155,10 +151,18 @@ struct Config {
     std::string effective_bitrate() const;
     bool bitrate_was_substituted() const;
     int frame_samples() const { return ac3spdif::frame_samples(codec); }
-    int burst_bytes() const { return ac3spdif::burst_bytes(codec); }
+    int burst_samples() const { return ac3spdif::burst_samples(codec); }
+    int carrier_channels() const { return dtshd_192 ? 2 : ac3spdif::carrier_channels(codec); }
+    int dtshd_precision() const { return dtshd_192 && channels == 6 ? 16 : 24; }
+    int burst_bytes() const { return burst_samples() * carrier_rate_factor(codec) * carrier_stride(); }
+    int carrier_rate() const { return sample_rate * carrier_rate_factor(codec); }
+    int carrier_buffer_frames() const { return device_buffer_frames * carrier_rate_factor(codec); }
+    int carrier_stride() const { return 2 * carrier_channels(); }
+    int wire_bytes_per_second() const { return carrier_rate() * carrier_stride(); }
+    int iec60958_rate() const { return wire_bytes_per_second() / 4; }
     std::string channel_layout() const;   // what the capture is described as
     std::string encode_layout() const;    // what the encoder emits
-    bool downmixes_to_surround51() const { return channels > kMaxEncodedChannels; }
+    bool downmixes_to_surround51() const { return channels > 6 && codec != Codec::DTSHDMA; }
     bool output_is_none() const;
     bool output_is_alsa() const;
     std::string alsa_device() const;      // the PCM behind an alsa: output

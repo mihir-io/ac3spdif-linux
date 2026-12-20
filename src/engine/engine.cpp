@@ -174,14 +174,16 @@ void Engine::start_pipeline() {
                 try { fn(); } catch (const std::exception& e) { engine.log(fmt("while stopping {}: {}", what, e.what())); }
             };
             attempt("the output", [&] { if (p.sink) p.sink->stop(); });
-            attempt("the capture", [&] { if (p.capture) p.capture->stop(); if (p.generator) p.generator->stop(); });
-            attempt("the encoder", [&] { if (p.encoder) p.encoder->stop(); });
+            // The native playback device disappears when capture stops.
+            // Restore the route while the old default still exists.
             attempt("restoring the default sink", [&] {
                 if (p.changed_default_sink && p.session) {
                     if (p.previous_default_sink.empty()) p.session->clear_configured_default_sink();
                     else p.session->set_configured_default_sink(p.previous_default_sink);
                 }
             });
+            attempt("the capture", [&] { if (p.capture) p.capture->stop(); if (p.generator) p.generator->stop(); });
+            attempt("the encoder", [&] { if (p.encoder) p.encoder->stop(); });
             attempt("removing the virtual sink", [&] { if (p.created_virtual_sink && p.session) p.session->destroy_virtual_sink(); });
             p.sink.reset();
             p.capture.reset();
@@ -198,20 +200,26 @@ void Engine::start_pipeline() {
     } teardown{*this, pipeline};
 
     const Config& c = config_;
-    p.session = std::make_unique<PwSession>();
-    Snapshot snap = p.session->snapshot();
-    log(fmt("PipeWire {} on {}", snap.server_version, snap.server_name));
+    Snapshot snap;
+    if (!c.self_test || (!c.output_is_none() && !c.output_is_alsa())) {
+        p.session = std::make_unique<PwSession>();
+        snap = p.session->snapshot();
+        log(fmt("PipeWire {} on {}", snap.server_version, snap.server_name));
+    }
 
     // --- output ---------------------------------------------------------
     p.spdif_ring = std::make_unique<ByteRing>(static_cast<size_t>(c.burst_bytes()) * 64);
     p.pcm_ring = std::make_unique<ByteRing>(static_cast<size_t>(c.channels) * sizeof(float) * c.sample_rate);
-    std::string output_description;
     if (c.output_is_none()) {
-        p.sink = std::make_unique<NullSink>(*p.spdif_ring, c.sample_rate);
+        p.sink = std::make_unique<NullSink>(*p.spdif_ring, c.wire_bytes_per_second());
     } else if (c.output_is_alsa()) {
         std::string device = c.alsa_device();
         if (device.empty()) {
             auto pcms = alsa_digital_pcms();
+            if (needs_hdmi(c.codec)) {
+                std::erase_if(pcms, [](const auto& pcm) { return !is_alsa_hdmi(pcm.name); });
+                if (pcms.empty()) throw Failure("no HDMI ALSA playback device found");
+            }
             if (pcms.empty()) throw Failure("no iec958: or hdmi: ALSA playback device found");
             device = pcms.front().name;
             log(fmt("using ALSA device {} ({})", device, pcms.front().description));
@@ -237,6 +245,8 @@ void Engine::start_pipeline() {
         }
         p.output_node = node;
         std::string port = port_type_of(snap, *node);
+        if (needs_hdmi(c.codec) && !is_hdmi_or_displayport(port))
+            throw Failure("this codec requires an HDMI or DisplayPort sink");
         if (!is_digital_port(port) && !port.empty())
             log(fmt("warning: {} reports a {} port; a bitstream into an analog output is full-scale noise",
                     node->display_name(), port));
@@ -253,31 +263,39 @@ void Engine::start_pipeline() {
         std::optional<NodeInfo> target;
         bool target_is_sink = false;
         if (c.input == "auto" || c.input.empty()) {
-            std::string name = c.virtual_sink_name;
-            if (auto existing = p.session->find_node(name, NodeRole::Sink); existing && existing->name == name) {
+            const std::string& name = c.virtual_sink_name;
+            std::string description = fmt("AC3SPDIF {} encoder ({})", codec_short_name(c.codec),
+                                          channel_layout_name(c.channels));
+            if (c.set_default_sink) p.previous_default_sink = p.session->configured_default_sink();
+            if (c.native_sink) {
+                // A native sink is the stream we own. Capturing an existing
+                // device would silently reintroduce the monitor path.
+                for (const auto& node : snap.nodes)
+                    if (node.name == name)
+                        throw Failure(fmt("PipeWire device \"{}\" already exists. Stop the other instance "
+                                          "or choose another --sink-name", name));
+                target.emplace();
+                target->name = name;
+                target->description = description;
+                log(fmt("creating native PipeWire sink \"{}\" ({} channels)", name, c.channels));
+            } else if (auto existing = p.session->find_node(name, NodeRole::Sink); existing && existing->name == name) {
                 log(fmt("a sink named {} already exists; capturing from it", name));
                 target = existing;
             } else {
-                std::string description = fmt("AC3SPDIF {} encoder ({})", codec_short_name(c.codec), channel_layout_name(c.channels));
                 target = p.session->create_virtual_sink(name, description, c.channels, c.sample_rate);
                 p.created_virtual_sink = true;
-                p.virtual_sink = target;
                 log(fmt("created virtual sink \"{}\" ({} channels)", description, c.channels));
             }
-            target_is_sink = true;
-            if (c.set_default_sink) {
-                p.previous_default_sink = p.session->configured_default_sink();
-                p.session->set_configured_default_sink(target->name);
-                p.changed_default_sink = true;
-                log("system output now routed to the encoder; it is put back on stop");
-            }
+            target_is_sink = !c.native_sink;
+            p.virtual_sink = target;
         } else {
             target = p.session->find_node(c.input, NodeRole::Any);
             if (!target) throw Failure(fmt("no sink or source matches \"{}\" (see --list)", c.input));
             target_is_sink = target->is_sink() && !target->is_source();
         }
         p.capture = std::make_unique<Capture>(*p.session, c, *p.pcm_ring, *target, target_is_sink);
-        input_name = target->display_name() + (target_is_sink ? " (monitor)" : "");
+        input_name = target->display_name() + (c.native_sink ? " (native PipeWire sink)" :
+                                              target_is_sink ? " (monitor)" : "");
     }
 
     {
@@ -290,10 +308,10 @@ void Engine::start_pipeline() {
     }
 
     if (c.bitrate_was_substituted())
-        log(fmt("{} does not accept {}; using {} instead. Accepted: {}.", codec_name(c.codec), c.bitrate,
-                c.effective_bitrate(), [&] { std::string s; for (auto& b : supported_bitrates(c.codec)) s += (s.empty() ? "" : ", ") + b; return s; }()));
+        log(fmt("{} does not accept {} at {} Hz. Using {}.", codec_name(c.codec), c.bitrate,
+                c.sample_rate, c.effective_bitrate()));
     if (c.downmixes_to_surround51())
-        log(fmt("capturing {} channels, but {} has no 7.1 mode: the side pair is folded into the "
+        log(fmt("capturing {} channels, but the {} encoder has no 7.1 mode: the side pair is folded into the "
                 "back pair and 5.1 is sent", c.channels, codec_short_name(c.codec)));
     if (p.sink->is_pcm_carrier())
         log("PCM carrier: the IEC 60958 non-audio bit will NOT be set, so the receiver must detect "
@@ -304,6 +322,11 @@ void Engine::start_pipeline() {
     p.encoder->on_log = [this](const std::string& m) { log(m); };
     p.encoder->start();
     if (p.capture) p.capture->start();
+    if (p.virtual_sink && c.set_default_sink) {
+        p.session->set_configured_default_sink(p.virtual_sink->name);
+        p.changed_default_sink = true;
+        log("system output now routed to the encoder; it is put back on stop");
+    }
     if (p.generator) p.generator->start();
 
     // Claim the device and negotiate the format now, before the buffer target
@@ -356,7 +379,7 @@ void Engine::start_pipeline() {
             status_.state = EngineState::Failed;
             return;
         }
-        if (p.sink->failed() || (p.capture && p.capture->failed()) || p.session->failed()) {
+        if (p.sink->failed() || (p.capture && p.capture->failed()) || (p.session && p.session->failed())) {
             std::lock_guard<std::mutex> guard(mutex_);
             status_.failure = p.sink->failed() ? "output stream failed: " + p.sink->error()
                             : p.capture && p.capture->failed() ? "capture stream failed: " + p.capture->error()
@@ -365,7 +388,7 @@ void Engine::start_pipeline() {
             return;
         }
         EncoderStats stats = p.encoder->stats();
-        uint64_t input_samples = std::max<uint64_t>(stats.blocks_fed * c.frame_samples(), 1);
+        uint64_t input_samples = std::max<uint64_t>(stats.blocks_fed * c.burst_samples(), 1);
         int64_t device_delay = p.sink->device_delay_frames();
         int64_t capture_delay = p.capture ? p.capture->delay_frames() : 0;
         std::lock_guard<std::mutex> guard(mutex_);
@@ -383,9 +406,10 @@ void Engine::start_pipeline() {
         LatencyBreakdown l;
         l.capture_frames = p.capture ? p.capture->quantum_frames() + static_cast<int>(capture_delay) : c.capture_buffer_frames;
         l.pcm_ring_frames = static_cast<int>(p.pcm_ring->fill_level() / (c.channels * sizeof(float)));
-        l.encoder_frames = c.frame_samples();
-        l.output_ring_frames = static_cast<int>(p.spdif_ring->fill_level() / kCarrierBytesPerFrame);
-        l.device_frames = static_cast<int>(device_delay);
+        l.encoder_frames = stats.first_burst_frames;
+        l.output_ring_frames = static_cast<int>(p.spdif_ring->fill_level() / c.carrier_stride()
+                                                 / carrier_rate_factor(c.codec));
+        l.device_frames = static_cast<int>(device_delay / carrier_rate_factor(c.codec));
         status_.latency = l;
     }
 }

@@ -1,0 +1,2 @@
+# Keep Linux scripts and RPM specs executable in archives made on Windows.
+* text=auto eol=lf

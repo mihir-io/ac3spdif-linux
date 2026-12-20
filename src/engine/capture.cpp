@@ -71,8 +71,8 @@ void Capture::start() {
         PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Capture",
         PW_KEY_MEDIA_ROLE, "Production",
-        PW_KEY_NODE_NAME, "ac3spdif-capture",
-        PW_KEY_NODE_DESCRIPTION, "AC3SPDIF encoder input",
+        PW_KEY_NODE_NAME, config_.native_sink ? target_.name.c_str() : "ac3spdif-capture",
+        PW_KEY_NODE_DESCRIPTION, config_.native_sink ? target_.description.c_str() : "AC3SPDIF encoder input",
         PW_KEY_APP_NAME, "ac3spdif",
         // If the target vanishes we want to know, not be moved to the
         // microphone.
@@ -81,9 +81,27 @@ void Capture::start() {
     pw_properties_setf(props, PW_KEY_NODE_LATENCY, "%d/%d", config_.capture_buffer_frames,
                        config_.sample_rate);
     pw_properties_setf(props, PW_KEY_NODE_RATE, "1/%d", config_.sample_rate);
-    if (target_.serial) pw_properties_setf(props, PW_KEY_TARGET_OBJECT, "%" PRIu64, target_.serial);
-    else pw_properties_set(props, PW_KEY_TARGET_OBJECT, target_.name.c_str());
-    if (target_is_sink_) pw_properties_set(props, PW_KEY_STREAM_CAPTURE_SINK, "true");
+    if (config_.native_sink) {
+        // The server mixes playback links into our input ports. Keep the
+        // graph clocked even when no player is linked so the encoder keeps
+        // sending valid silence to the receiver. Let the session manager
+        // configure ports once. Preconfiguring them can race WirePlumber
+        // and leave the new device suspended.
+        pw_properties_set(props, PW_KEY_MEDIA_CLASS, "Audio/Sink");
+        pw_properties_set(props, PW_KEY_NODE_NICK, "AC3SPDIF");
+        pw_properties_set(props, PW_KEY_NODE_VIRTUAL, "true");
+        pw_properties_set(props, PW_KEY_NODE_ALWAYS_PROCESS, "true");
+        pw_properties_set(props, "node.pause-on-idle", "false");
+        pw_properties_set(props, "session.suspend-timeout-seconds", "0");
+        pw_properties_set(props, PW_KEY_DEVICE_ICON_NAME, "audio-card");
+        pw_properties_setf(props, PW_KEY_AUDIO_CHANNELS, "%d", channels_);
+        pw_properties_setf(props, PW_KEY_AUDIO_RATE, "%d", config_.sample_rate);
+        pw_properties_set(props, "audio.position", pipewire_channel_positions(channels_).c_str());
+    } else {
+        if (target_.serial) pw_properties_setf(props, PW_KEY_TARGET_OBJECT, "%" PRIu64, target_.serial);
+        else pw_properties_set(props, PW_KEY_TARGET_OBJECT, target_.name.c_str());
+        if (target_is_sink_) pw_properties_set(props, PW_KEY_STREAM_CAPTURE_SINK, "true");
+    }
     if (config_.link_group) pw_properties_set(props, PW_KEY_NODE_LINK_GROUP, "ac3spdif");
 
     stream_ = pw_stream_new(session_.core(), "AC3SPDIF capture", props);
@@ -99,17 +117,17 @@ void Capture::start() {
     for (size_t i = 0; i < ids.size() && i < SPA_AUDIO_MAX_CHANNELS; ++i) info.position[i] = ids[i];
     const spa_pod* params[1] = {spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &info)};
 
+    uint32_t flags = PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS;
+    if (!config_.native_sink) flags |= PW_STREAM_FLAG_AUTOCONNECT;
     int res = pw_stream_connect(stream_, PW_DIRECTION_INPUT, PW_ID_ANY,
-                                static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT
-                                                             | PW_STREAM_FLAG_MAP_BUFFERS
-                                                             | PW_STREAM_FLAG_RT_PROCESS),
-                                params, 1);
+                                static_cast<pw_stream_flags>(flags), params, 1);
     if (res < 0) throw Failure(fmt("cannot connect the capture stream: {}", spa_strerror(res)));
 
     for (int waited = 0;; ++waited) {
         const char* err = nullptr;
         enum pw_stream_state state = pw_stream_get_state(stream_, &err);
         if (state == PW_STREAM_STATE_STREAMING) break;
+        if (failed_.load()) throw Failure("capture stream failed: " + error_);
         if (state == PW_STREAM_STATE_ERROR)
             throw Failure(fmt("capture stream failed: {}", err ? err : "unknown error"));
         if (waited >= 8)
@@ -150,9 +168,10 @@ std::vector<float> Capture::peak_hold() const {
     return out;
 }
 
-void Capture::on_state_changed(int, int state, const char* error) {
-    if (state == PW_STREAM_STATE_ERROR) {
-        error_ = error ? error : "stream error";
+void Capture::on_state_changed(int old_state, int state, const char* error) {
+    if (state == PW_STREAM_STATE_ERROR ||
+        (config_.native_sink && old_state != PW_STREAM_STATE_UNCONNECTED && state == PW_STREAM_STATE_UNCONNECTED)) {
+        error_ = error ? error : "PipeWire stream disconnected";
         failed_.store(true);
     }
     session_.signal();

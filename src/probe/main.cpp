@@ -24,10 +24,18 @@ static std::string join(const std::vector<std::string>& items, const char* sep =
 
 int main() {
     std::printf("ac3spdif-probe %s\n\n", AC3SPDIF_VERSION);
-    std::printf("libavcodec %s: ac3 encoder %s, dca encoder %s; libavformat spdif muxer %s\n\n",
-                av_version_info(),
-                avcodec_find_encoder_by_name("ac3") ? "yes" : "NO",
-                avcodec_find_encoder_by_name("dca") ? "yes" : "NO",
+    std::printf("FFmpeg %s\n", av_version_info());
+    for (Codec codec : kAllCodecs) {
+        const char* available = avcodec_find_encoder_by_name(codec_encoder_name(codec)) ? "yes" : "NO";
+#ifndef REQUIRE_NATIVE_DTSHDMA
+        if (codec == Codec::DTSHDMA && !avcodec_find_encoder_by_name("dtshdma")
+            && avcodec_find_encoder_by_name("dca") && avcodec_find_decoder(AV_CODEC_ID_DTS))
+            available = "built-in XLL + libavcodec dca";
+#endif
+        std::printf("  %s encoder (%s): %s\n", codec_short_name(codec), codec_encoder_name(codec),
+                    available);
+    }
+    std::printf("libavformat spdif muxer %s\n\n",
                 av_guess_format("spdif", nullptr, nullptr) ? "yes" : "NO");
     try {
         PwSession session;
@@ -63,7 +71,7 @@ int main() {
                             r.description.c_str(), r.port_type.c_str(), r.available);
         }
         std::printf("\n");
-        for (Codec codec : {Codec::AC3, Codec::DTS}) {
+        for (Codec codec : kAllCodecs) {
             auto ranked = ranked_bitstream_sinks(snap, codec, true);
             std::printf("%s candidates, best first:\n", codec_short_name(codec));
             for (const auto& r : ranked)

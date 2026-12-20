@@ -1,6 +1,6 @@
 // Engine: owns the pipeline's lifecycle.
 //
-//   virtual sink ──PipeWire──▶ pcmRing ──feed──▶ libavcodec ──▶ spdifRing ──▶ S/PDIF
+//   virtual sink ──PipeWire──▶ pcmRing ──feed──▶ libavcodec ──▶ spdifRing ──▶ S/PDIF or HDMI
 //   (system audio)                       (drift correction)    (IEC 61937)   (passthrough
 //                                                                             or ALSA)
 //
@@ -39,7 +39,7 @@ inline bool state_is_active(EngineState s) {
 struct LatencyBreakdown {
     int capture_frames = 0;       // the capture stream's quantum plus reported delay
     int pcm_ring_frames = 0;      // PCM waiting for the encoder; normally near zero
-    int encoder_frames = 0;       // inherent: a frame cannot leave before it is complete
+    int encoder_frames = 0;       // input needed before the first complete wire burst
     int output_ring_frames = 0;   // what --prebuffer controls
     int device_frames = 0;        // between the ring and the wire
     int total() const { return capture_frames + pcm_ring_frames + encoder_frames + output_ring_frames + device_frames; }

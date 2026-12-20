@@ -149,6 +149,23 @@ std::vector<std::string> device_names(const std::optional<Snapshot>& snap) {
     return names;
 }
 
+bool is_plasma_bigscreen() {
+    // Bigscreen's session file can report DesktopNames=KDE, just like Plasma
+    // Desktop. Its launcher exports the shell and platform independently.
+    if (g_strcmp0(g_getenv("PLASMA_DEFAULT_SHELL"), "org.kde.plasma.bigscreen") == 0
+        || g_strcmp0(g_getenv("PLASMA_PLATFORM"), "mediacenter") == 0)
+        return true;
+    for (const char* key : {"XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"}) {
+        if (const char* value = g_getenv(key)) {
+            gchar* lower = g_ascii_strdown(value, -1);
+            bool bigscreen = std::string_view(lower).find("bigscreen") != std::string_view::npos;
+            g_free(lower);
+            if (bigscreen) return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 App::App(GtkApplication* application) : application_(application) {
@@ -157,12 +174,17 @@ App::App(GtkApplication* application) : application_(application) {
     // Write straight back: a file from an older version is rewritten in the
     // current layout, and a first run leaves a complete file to edit.
     settings_.save();
-    window_ = std::make_unique<StatusWindow>(application_);
+    bool window_controls = is_plasma_bigscreen();
+#if defined(NO_APPINDICATOR)
+    window_controls = true;
+#endif
+    window_ = std::make_unique<StatusWindow>(application_, window_controls);
     window_->on_toggle = [this] { toggle_engine(); };
+    window_->on_quit = [this] { quit(); };
     window_->on_latency_changed = [this](int bursts) { latency_changed(bursts); };
     window_->live_levels = [this] { return engine_ ? engine_->live_input_levels() : std::vector<float>{}; };
     icon_dir_ = icon_directory();
-    build_indicator();
+    if (!window_controls) build_indicator();
     build_menu();
 #if defined(HAVE_AYATANA_APPINDICATOR) || defined(HAVE_APPINDICATOR)
     if (indicator_) {
@@ -251,9 +273,9 @@ std::optional<Snapshot> App::devices() {
 int App::latency_floor(std::string* source) const {
     // The real request size is only known once the stream runs; before that
     // the requested buffer is the best estimate.
-    int frames = settings_.device_buffer_frames;
+    int frames = settings_.device_buffer_frames * carrier_rate_factor(settings_.codec);
     if (last_status_.state == EngineState::Running && last_status_.latency.device_frames > 0)
-        frames = std::max(frames, last_status_.latency.device_frames);
+        frames = std::max(frames, last_status_.latency.device_frames * carrier_rate_factor(settings_.codec));
     if (source) *source = fmt("{}-frame requests, {}", frames, codec_short_name(settings_.codec));
     return latency_advice::minimum_bursts(frames, settings_.codec, settings_.sample_rate);
 }
@@ -266,45 +288,55 @@ void App::build_menu() {
     MenuItems m;
     GtkWidget* menu = gtk_menu_new();
 
-    m.header = add_item(menu, state_label(EngineState::Idle), nullptr, false);
-    m.stats = add_item(menu, "", nullptr, false);
-    add_separator(menu);
-    m.start_stop = add_item(menu, "Start", [this] { toggle_engine(); });
-    m.status = add_item(menu, "Status Window…", [this] { show_status(); });
+    if (indicator_) {
+        m.header = add_item(menu, state_label(EngineState::Idle), nullptr, false);
+        m.stats = add_item(menu, "", nullptr, false);
+        add_separator(menu);
+        m.start_stop = add_item(menu, "Start", [this] { toggle_engine(); });
+        m.status = add_item(menu, "Status Window…", [this] { show_status(); });
 
-    // Channel activity, the way the macOS menu shows it behind Option: a bar
-    // of block glyphs per channel on the dB scale, updated live. The rows
-    // exist always and are shown only while streaming; the section header
-    // carries invisible trailing figure spaces so it is always the widest row
-    // of the menu, which keeps the menu's width constant as the bars change.
-    m.meters_separator = add_separator(menu);
-    m.meters_header = add_item(menu, "Channel Activity — levels into the encoder, dBFS"
-                                     "          ", nullptr, false);
-    for (int i = 0; i < 8; ++i) m.meter_rows.push_back(add_item(menu, "", [this] { show_status(); }));
-    GtkWidget* meters = add_submenu(menu, "Meters");
-    m.meters_in_menu = add_check(meters, "In this menu while streaming", settings_.meters_in_menu, false,
-                                 [this] { settings_.meters_in_menu = !settings_.meters_in_menu; settings_.save(); sync_menu(); });
-    m.meters_in_panel = add_check(meters, "Beside the panel icon", settings_.meters_in_panel, false,
-                                  [this] { settings_.meters_in_panel = !settings_.meters_in_panel; settings_.save(); sync_menu(); });
-    add_separator(meters);
-    add_item(meters, "Full meters with peak marks: Status Window (or middle-click the icon)", nullptr, false);
-    add_separator(menu);
+        // The padded header keeps the tray menu width steady as the live
+        // channel activity rows change.
+        m.meters_separator = add_separator(menu);
+        m.meters_header = add_item(menu, "Channel Activity — levels into the encoder, dBFS"
+                                         "          ", nullptr, false);
+        for (int i = 0; i < 8; ++i) m.meter_rows.push_back(add_item(menu, "", [this] { show_status(); }));
+        GtkWidget* meters = add_submenu(menu, "Meters");
+        m.meters_in_menu = add_check(meters, "In this menu while streaming", settings_.meters_in_menu, false,
+                                     [this] { settings_.meters_in_menu = !settings_.meters_in_menu; settings_.save(); sync_menu(); });
+        m.meters_in_panel = add_check(meters, "Beside the panel icon", settings_.meters_in_panel, false,
+                                      [this] { settings_.meters_in_panel = !settings_.meters_in_panel; settings_.save(); sync_menu(); });
+        add_separator(meters);
+        add_item(meters, "Full meters with peak marks: Status Window (or middle-click the icon)", nullptr, false);
+        add_separator(menu);
+    }
 
     GtkWidget* capture = add_submenu(menu, "Capture Source");
     m.capture.emplace_back("auto", add_check(capture, fmt("Automatic (virtual sink \"{}\")", kDefaultVirtualSink), false, true,
-                                             [this] { settings_.input = "auto"; setting_changed(); }));
+                                             [this] { settings_.choose_input("auto"); setting_changed(); }));
+    m.native_sink = add_check(capture, "Native PipeWire sink", false, true, [this] {
+        if (!settings_.native_sink) {
+            settings_.native_sink = true;
+            setting_changed();
+        } else sync_menu();
+    });
+    m.remember_native_sink = add_check(capture, "Remember native sink on next launch", false, false, [this] {
+        settings_.remember_native_sink = !settings_.remember_native_sink;
+        settings_.save();
+        sync_menu();
+    });
     if (snapshot_) {
         add_separator(capture);
         for (const NodeInfo* sink : snapshot_->sinks()) {
             if (sink->name == kDefaultVirtualSink) continue;
             std::string value = sink->name;
             m.capture.emplace_back(value, add_check(capture, sink->display_name() + "  (monitor)", false, true,
-                                                    [this, value] { settings_.input = value; setting_changed(); }));
+                                                    [this, value] { settings_.choose_input(value); setting_changed(); }));
         }
         for (const NodeInfo* source : snapshot_->sources()) {
             std::string value = source->name;
             m.capture.emplace_back(value, add_check(capture, source->display_name(), false, true,
-                                                    [this, value] { settings_.input = value; setting_changed(); }));
+                                                    [this, value] { settings_.choose_input(value); setting_changed(); }));
         }
     }
 
@@ -338,20 +370,25 @@ void App::build_menu() {
     }
 
     GtkWidget* codec = add_submenu(menu, "Codec");
-    for (Codec c : {Codec::AC3, Codec::DTS}) {
-        int burst_ms = latency_advice::milliseconds(1, settings_.sample_rate, c);
-        m.codec[c] = add_check(codec, fmt("{}  —  {} ms burst", codec_name(c), burst_ms), false, true,
+    for (Codec c : kAllCodecs) {
+        int burst_ms = latency_advice::milliseconds(1, lossless(c) ? 48000 : settings_.sample_rate, c);
+        m.codec[c] = add_check(codec, fmt("{}  —  {} ms burst{}", codec_name(c), burst_ms,
+                                         needs_hdmi(c) ? " · HDMI/DisplayPort" : ""), false, true,
                                [this, c] { choose_codec(c); });
     }
     add_separator(codec);
-    add_item(codec, "DTS frames are a third the length, so latency drops with them", nullptr, false);
+    m.dtshd_192 = add_check(codec, "DTS-HD MA compatibility (ALSA HDMI, 24-bit stereo or 16-bit 5.1)",
+                            false, false, [this] {
+        settings_.dtshd_192 = !settings_.dtshd_192;
+        setting_changed();
+    });
+    add_item(codec, "TrueHD and DTS-HD MA use 48 kHz input", nullptr, false);
 
-    // Every bitrate of both codecs is an item; the ones for the other codec
-    // are hidden. The sets do not overlap, so nothing is ambiguous.
+    // Show only the active codec's rates.
     GtkWidget* bitrate = add_submenu(menu, "Bitrate");
     m.bitrate_auto = add_check(bitrate, "Automatic", false, true, [this] { settings_.set_bitrate(""); setting_changed(); });
     add_separator(bitrate);
-    for (Codec c : {Codec::AC3, Codec::DTS}) {
+    for (Codec c : kAllCodecs) {
         for (const auto& rate : supported_bitrates(c)) {
             std::string value = rate;
             m.bitrates.push_back({{c, rate}, add_check(bitrate, rate, false, true,
@@ -377,8 +414,10 @@ void App::build_menu() {
         m.latency[bursts] = add_check(latency, profile_name(p), false, true,
                                       [this, bursts] { settings_.set_prebuffer_bursts(bursts); setting_changed(); });
     }
-    add_separator(latency);
-    m.latency_custom = add_item(latency, "Custom…", [this] { show_status(); });
+    if (indicator_) {
+        add_separator(latency);
+        m.latency_custom = add_item(latency, "Custom…", [this] { show_status(); });
+    }
     add_item(latency, "Ring buffer only; add the frame, capture and device terms", nullptr, false);
 
     m.self_test = add_check(menu, "Self-Test Tones", settings_.self_test, false,
@@ -393,9 +432,11 @@ void App::build_menu() {
         try { service::set_autostart(!service::autostart_enabled()); } catch (const Failure& f) { present_failure(f.what()); }
         sync_menu();
     });
-    add_separator(menu);
-    add_item(menu, fmt("Version {}", AC3SPDIF_VERSION), nullptr, false);
-    add_item(menu, "Quit AC3SPDIF", [this] { quit(); });
+    if (indicator_) {
+        add_separator(menu);
+        add_item(menu, fmt("Version {}", AC3SPDIF_VERSION), nullptr, false);
+        add_item(menu, "Quit AC3SPDIF", [this] { quit(); });
+    }
     gtk_widget_show_all(menu);
 
 #if defined(HAVE_AYATANA_APPINDICATOR) || defined(HAVE_APPINDICATOR)
@@ -408,6 +449,7 @@ void App::build_menu() {
         app_indicator_set_secondary_activate_target(indicator_, m.status);
     }
 #endif
+    if (!indicator_) window_->set_controls_menu(menu);
     if (menu_) g_object_unref(menu_);
     menu_ = GTK_WIDGET(g_object_ref_sink(menu));
     items_ = m;
@@ -417,56 +459,76 @@ void App::build_menu() {
 // Bring every item into line with the settings and the engine state, by
 // changing properties on the items that exist.
 void App::sync_menu() {
-    if (!items_.header) return;
     struct Guard { Guard() { g_syncing = true; } ~Guard() { g_syncing = false; } } guard;
     MenuItems& m = items_;
     EngineState state = engine_ ? engine_->state() : EngineState::Idle;
     synced_state_ = state;
     bool running = state == EngineState::Running;
 
-    std::string header;
-    if (running) {
-        // Some HDMI descriptions run to ninety characters; the status window
-        // has the full name, the menu gets one that fits.
-        std::string name = last_status_.output_name;
-        if (name.size() > 48) name = name.substr(0, 30) + "…" + name.substr(name.size() - 16);
-        header = fmt("Streaming {} to {}", codec_short_name(settings_.codec), name);
-    } else if (state == EngineState::Failed) {
-        header = "Failed — " + last_status_.failure;
-    } else {
-        header = state_label(state);
-    }
-    set_label(m.header, header);
-    set_visible(m.stats, running);
-    set_label(m.start_stop, state_is_active(state) ? "Stop" : "Start");
-    set_sensitive(m.start_stop, state != EngineState::Starting && state != EngineState::Stopping);
+    if (indicator_) {
+        std::string header;
+        if (running) {
+            // The status window holds the full name for long descriptions.
+            std::string name = last_status_.output_name;
+            if (name.size() > 48) name = name.substr(0, 30) + "…" + name.substr(name.size() - 16);
+            header = fmt("Streaming {} to {}", codec_short_name(settings_.codec), name);
+        } else if (state == EngineState::Failed) {
+            header = "Failed — " + last_status_.failure;
+        } else {
+            header = state_label(state);
+        }
+        set_label(m.header, header);
+        set_visible(m.stats, running);
+        set_label(m.start_stop, state_is_active(state) ? "Stop" : "Start");
+        set_sensitive(m.start_stop, state != EngineState::Starting && state != EngineState::Stopping);
 
-    bool show_meters = running && settings_.meters_in_menu;
-    set_visible(m.meters_separator, show_meters);
-    set_visible(m.meters_header, show_meters);
-    for (size_t i = 0; i < m.meter_rows.size(); ++i)
-        set_visible(m.meter_rows[i], show_meters && static_cast<int>(i) < settings_.channels);
-    set_active(m.meters_in_menu, settings_.meters_in_menu);
-    set_active(m.meters_in_panel, settings_.meters_in_panel);
+        bool show_meters = running && settings_.meters_in_menu;
+        set_visible(m.meters_separator, show_meters);
+        set_visible(m.meters_header, show_meters);
+        for (size_t i = 0; i < m.meter_rows.size(); ++i)
+            set_visible(m.meter_rows[i], show_meters && static_cast<int>(i) < settings_.channels);
+        set_active(m.meters_in_menu, settings_.meters_in_menu);
+        set_active(m.meters_in_panel, settings_.meters_in_panel);
+    }
 
     std::string input = settings_.input.empty() ? "auto" : settings_.input;
-    for (auto& [value, item] : m.capture) set_active(item, value == "auto" ? input == "auto" : same_device(value, input));
+    for (auto& [value, item] : m.capture)
+        set_active(item, !settings_.native_sink && (value == "auto" ? input == "auto" : same_device(value, input)));
+    set_active(m.native_sink, settings_.native_sink);
+    set_visible(m.remember_native_sink, settings_.native_sink);
+    set_active(m.remember_native_sink, settings_.native_sink && settings_.remember_native_sink);
     for (auto& entry : m.output) {
         set_active(entry.item, entry.value.empty() ? settings_.output.empty() : same_device(entry.value, settings_.output));
-        if (entry.node && snapshot_)
+        if (entry.node && snapshot_) {
             set_label(entry.item, fmt("{}  [{}]", entry.node->display_name(), capability_label(*snapshot_, *entry.node, settings_.codec)));
+            set_sensitive(entry.item, !needs_hdmi(settings_.codec) ||
+                                      is_hdmi_or_displayport(port_type_of(*snapshot_, *entry.node)));
+        } else if (entry.value.starts_with("alsa:")) {
+            set_sensitive(entry.item, !needs_hdmi(settings_.codec) || entry.value.starts_with("alsa:hdmi:"));
+        }
     }
     for (auto& [count, item] : m.channels) set_active(item, count == settings_.channels);
+    set_label(m.channels.at(8), settings_.codec == Codec::DTSHDMA ? "Surround (7.1)" : "8-channel source → 5.1");
     for (auto& [c, item] : m.codec) set_active(item, c == settings_.codec);
+    set_visible(m.dtshd_192, settings_.codec == Codec::DTSHDMA);
+    set_sensitive(m.dtshd_192, settings_.can_use_dtshd_192());
+    set_active(m.dtshd_192, settings_.can_use_dtshd_192() && settings_.dtshd_192);
 
-    bool automatic = settings_.bitrate().empty() || !accepts_bitrate(settings_.codec, settings_.bitrate());
-    set_label(m.bitrate_auto, fmt("Automatic ({})", default_bitrate(settings_.codec)));
+    bool automatic = !accepts_bitrate(settings_.codec, settings_.bitrate(), settings_.sample_rate);
+    set_label(m.bitrate_auto, lossless(settings_.codec) ? "Lossless (automatic)" :
+              fmt("Automatic ({})", default_bitrate(settings_.codec)));
+    set_sensitive(m.bitrate_auto, !lossless(settings_.codec));
     set_active(m.bitrate_auto, automatic);
     for (auto& [key, item] : m.bitrates) {
-        set_visible(item, key.first == settings_.codec);
-        set_active(item, !automatic && key.first == settings_.codec && key.second == settings_.bitrate());
+        bool available = key.first == settings_.codec &&
+                         accepts_bitrate(key.first, key.second, settings_.sample_rate);
+        set_visible(item, available);
+        set_active(item, available && key.second == settings_.bitrate());
     }
-    for (auto& [t, item] : m.transport) set_active(item, t == settings_.transport);
+    for (auto& [t, item] : m.transport) {
+        set_active(item, t == settings_.transport);
+        set_sensitive(item, t != Transport::Pcm || !needs_hdmi(settings_.codec));
+    }
 
     std::string floor_source;
     int floor = latency_floor(&floor_source);
@@ -476,7 +538,8 @@ void App::sync_menu() {
         set_label(item, fmt("{} — {} bursts, {} ms{}", profile_name(*profile_matching(bursts)), bursts, ms, suffix));
         set_active(item, bursts == settings_.prebuffer_bursts());
     }
-    set_label(m.latency_custom, fmt("Custom… (now {} bursts; device floor {})", settings_.prebuffer_bursts(), floor));
+    if (m.latency_custom)
+        set_label(m.latency_custom, fmt("Custom… (now {} bursts; device floor {})", settings_.prebuffer_bursts(), floor));
 
     set_active(m.self_test, settings_.self_test);
     set_active(m.route, settings_.set_default_sink);
@@ -553,6 +616,7 @@ std::string App::panel_meter(const std::vector<float>& levels) const {
 }
 
 void App::set_meter_timer(bool running) {
+    if (!indicator_) return;
     if (running && !meter_timer_) {
         last_meter_tick_ = 0;
         meter_timer_ = g_timeout_add(100, [](gpointer data) -> gboolean {
@@ -684,6 +748,10 @@ void App::setting_changed() {
 
 void App::choose_codec(Codec codec) {
     settings_.codec = codec;
+    if (needs_hdmi(codec)) {
+        if (lossless(codec)) settings_.sample_rate = 48000;
+        if (settings_.transport == Transport::Pcm) settings_.transport = Transport::Passthrough;
+    }
     // Each codec keeps its own bitrate and output buffer, so nothing carries
     // over. A remembered buffer below this codec's floor is still honoured;
     // the menu marks it and the engine warns, but neither forbids it.

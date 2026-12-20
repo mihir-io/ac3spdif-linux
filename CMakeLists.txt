@@ -7,7 +7,7 @@ string(REGEX REPLACE ".*\"([0-9.]+)\".*" "\\1" AC3SPDIF_VERSION "${AC3SPDIF_VERS
 file(STRINGS src/engine/version.h AC3SPDIF_APP_ID_LINE REGEX "AC3SPDIF_APP_ID \"")
 string(REGEX REPLACE ".*\"([A-Za-z0-9._-]+)\".*" "\\1" AC3SPDIF_APP_ID "${AC3SPDIF_APP_ID_LINE}")
 
-project(ac3spdif VERSION ${AC3SPDIF_VERSION} LANGUAGES CXX)
+project(ac3spdif VERSION ${AC3SPDIF_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,7 @@ endif()
 
 option(BUILD_APP "Build the tray application (needs GTK 3 and libappindicator)" ON)
 option(BUILD_TESTS "Build the unit tests" ON)
+option(REQUIRE_NATIVE_DTSHDMA "Require the dtshdma encoder in libavcodec" OFF)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
@@ -30,6 +31,13 @@ add_compile_options(-Wall -Wextra -Wno-missing-field-initializers)
 # --- engine ------------------------------------------------------------------
 file(GLOB ENGINE_SOURCES CONFIGURE_DEPENDS src/engine/*.cpp)
 add_library(ac3engine STATIC ${ENGINE_SOURCES})
+if(REQUIRE_NATIVE_DTSHDMA)
+  target_compile_definitions(ac3engine PUBLIC REQUIRE_NATIVE_DTSHDMA)
+else()
+  # The same encoder, using the public API of the installed libavcodec.
+  target_sources(ac3engine PRIVATE ffmpeg/dtshdma.c)
+  target_include_directories(ac3engine PRIVATE ffmpeg)
+endif()
 target_include_directories(ac3engine PUBLIC src)
 target_link_libraries(ac3engine PUBLIC
   PkgConfig::PIPEWIRE PkgConfig::ALSA PkgConfig::FFMPEG PkgConfig::GIO pthread)

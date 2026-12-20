@@ -6,8 +6,6 @@ namespace ac3spdif {
 
 namespace {
 const char kGroup[] = "ac3spdif";
-
-const char* codec_group(Codec c) { return c == Codec::AC3 ? "ac3" : "dts"; }
 }  // namespace
 
 std::string Settings::path() {
@@ -36,6 +34,8 @@ void Settings::load() {
             return true;
         };
         str(kGroup, "input", input);
+        boolean(kGroup, "remember_native_sink", remember_native_sink);
+        native_sink = remember_native_sink;
         str(kGroup, "output", output);
         std::string t, c;
         str(kGroup, "transport", t);
@@ -52,20 +52,21 @@ void Settings::load() {
         boolean(kGroup, "auto_start", auto_start);
         boolean(kGroup, "meters_in_menu", meters_in_menu);
         boolean(kGroup, "meters_in_panel", meters_in_panel);
+        boolean("dtshdma", "carrier_192", dtshd_192);
 
-        for (Codec each : {Codec::AC3, Codec::DTS}) {
+        for (Codec each : kAllCodecs) {
             CodecPrefs& p = per_codec[each];
-            str(codec_group(each), "bitrate", p.bitrate);
-            integer(codec_group(each), "prebuffer_bursts", p.prebuffer_bursts);
-            if (!p.bitrate.empty() && !accepts_bitrate(each, p.bitrate)) p.bitrate.clear();
+            str(codec_id(each), "bitrate", p.bitrate);
+            integer(codec_id(each), "prebuffer_bursts", p.prebuffer_bursts);
+            if (!p.bitrate.empty() && !accepts_bitrate(each, p.bitrate, sample_rate)) p.bitrate.clear();
             if (p.prebuffer_bursts < 1 || p.prebuffer_bursts > 64) p.prebuffer_bursts = 6;
         }
         // Files written before the settings were kept per codec had one
         // shared value each; they belonged to whichever codec was in use.
-        if (!g_key_file_has_group(file, codec_group(codec))) {
+        if (!g_key_file_has_group(file, codec_id(codec))) {
             CodecPrefs& p = per_codec[codec];
             std::string legacy_bitrate;
-            if (str(kGroup, "bitrate", legacy_bitrate) && accepts_bitrate(codec, legacy_bitrate)) p.bitrate = legacy_bitrate;
+            if (str(kGroup, "bitrate", legacy_bitrate) && accepts_bitrate(codec, legacy_bitrate, sample_rate)) p.bitrate = legacy_bitrate;
             int legacy_bursts = 0;
             if (integer(kGroup, "prebuffer_bursts", legacy_bursts) && legacy_bursts >= 1 && legacy_bursts <= 64)
                 p.prebuffer_bursts = legacy_bursts;
@@ -77,6 +78,7 @@ void Settings::load() {
 void Settings::save() const {
     GKeyFile* file = g_key_file_new();
     g_key_file_set_string(file, kGroup, "input", input.c_str());
+    g_key_file_set_boolean(file, kGroup, "remember_native_sink", native_sink && remember_native_sink);
     g_key_file_set_string(file, kGroup, "output", output.c_str());
     g_key_file_set_string(file, kGroup, "transport", transport_id(transport));
     g_key_file_set_string(file, kGroup, "codec", codec_id(codec));
@@ -90,9 +92,10 @@ void Settings::save() const {
     g_key_file_set_boolean(file, kGroup, "auto_start", auto_start);
     g_key_file_set_boolean(file, kGroup, "meters_in_menu", meters_in_menu);
     g_key_file_set_boolean(file, kGroup, "meters_in_panel", meters_in_panel);
+    g_key_file_set_boolean(file, "dtshdma", "carrier_192", dtshd_192);
     for (const auto& [each, p] : per_codec) {
-        g_key_file_set_string(file, codec_group(each), "bitrate", p.bitrate.c_str());
-        g_key_file_set_integer(file, codec_group(each), "prebuffer_bursts", p.prebuffer_bursts);
+        g_key_file_set_string(file, codec_id(each), "bitrate", p.bitrate.c_str());
+        g_key_file_set_integer(file, codec_id(each), "prebuffer_bursts", p.prebuffer_bursts);
     }
     std::string file_path = path();
     gchar* dir = g_path_get_dirname(file_path.c_str());
@@ -104,12 +107,20 @@ void Settings::save() const {
     g_key_file_free(file);
 }
 
+bool Settings::can_use_dtshd_192() const {
+    return codec == Codec::DTSHDMA && (channels == 2 || channels == 6) &&
+           (output.starts_with("alsa:hdmi:") || output.starts_with("hdmi:") ||
+            (transport == Transport::Alsa && output.empty()));
+}
+
 Config Settings::to_config() const {
     Config c;
-    c.input = input.empty() ? "auto" : input;
+    c.input = effective_input();
+    c.native_sink = native_sink;
     c.output = output;
     c.transport = transport;
     c.codec = codec;
+    c.dtshd_192 = dtshd_192 && can_use_dtshd_192();
     c.channels = channels;
     c.bitrate = bitrate();
     c.sample_rate = sample_rate;
@@ -126,7 +137,7 @@ Config Settings::to_config() const {
 
 std::vector<std::string> Settings::cli_arguments() const {
     std::vector<std::string> args{"--quiet", "--status", "0",
-                                  "--input", input.empty() ? "auto" : input,
+                                  "--input", effective_input(),
                                   "--transport", transport_id(transport),
                                   "--codec", codec_id(codec),
                                   "--channels", std::to_string(channels),
@@ -135,6 +146,8 @@ std::vector<std::string> Settings::cli_arguments() const {
                                   "--device-buffer", std::to_string(device_buffer_frames),
                                   "--capture-buffer", std::to_string(capture_buffer_frames)};
     if (!output.empty()) { args.push_back("--output"); args.push_back(output); }
+    if (native_sink) args.push_back("--native-sink");
+    if (dtshd_192 && can_use_dtshd_192()) args.push_back("--dtshd-192");
     if (!bitrate().empty()) { args.push_back("--bitrate"); args.push_back(bitrate()); }
     if (!set_default_sink) args.push_back("--no-default");
     if (!link_group) args.push_back("--no-link-group");

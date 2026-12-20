@@ -1,5 +1,5 @@
-// System-audio capture: a PipeWire input stream on the monitor of the virtual
-// sink (or any other node), delivering interleaved float into the PCM ring.
+// A PipeWire input stream either serves as the playback device itself or
+// captures an existing node. Both deliver interleaved float to the PCM ring.
 //
 // The process callback runs on PipeWire's realtime thread: it copies into a
 // lock-free ring and updates a few atomics. Nothing there allocates, locks or

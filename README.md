@@ -1,9 +1,9 @@
 # ac3spdif for Linux
 
-Dolby Digital Live and DTS Connect for Linux: captures all system audio,
-encodes it to AC-3 or DTS in real time, and bitstreams the result out an
-S/PDIF or HDMI interface as an IEC 61937 data burst, so a receiver decodes 5.1
-itself instead of being handed stereo PCM.
+Capture system audio with PipeWire and bitstream it to a surround receiver
+in real time. AC-3 and DTS Core work over S/PDIF or HDMI. HDMI also supports
+Dolby Digital Plus, Dolby TrueHD and experimental DTS-HD Master Audio
+up to 7.1. See [Codecs](#codecs) for channel limits and receiver requirements.
 
 Windows sound cards have shipped this as "Dolby Digital Live" or "DTS Connect"
 for two decades. PipeWire can *pass through* an AC-3 stream a player already
@@ -19,11 +19,14 @@ and Arch/Manjaro. Anything running PipeWire 1.0 or later will do.
 
 ## Two ways to run it
 
-**Tray app** (`ac3spdif-app`). Lives in the panel with no window. Start/stop,
+**Desktop app** (`ac3spdif-app`). Normally lives in the system tray. Start/stop,
 pick devices and settings from the menu, and watch buffer, drift and underrun
 figures live in the status window, which also holds the per-channel meters and
 the latency slider. Quitting stops the stream and restores the default sink and
 the output device, which is the point: it runs only while the app is open.
+
+On KDE Plasma Bigscreen the status window opens directly. Its **Start / Stop**,
+**Settings** and **Quit** buttons provide access to the controls without a tray.
 
 **Command line / background service** (`ac3spdif`), optionally installed as a
 systemd user unit so it runs from login with no UI at all. The app's *Run as
@@ -46,11 +49,11 @@ outputs, for when something will not engage.
 | **Status Window…** | Live buffer, drift, underrun and latency figures, the channel meters, the latency slider, and the log. Middle-click on the tray icon opens it too |
 | **Channel Activity** | Live per-channel level bars in dBFS, shown in the menu while streaming |
 | **Meters** | Where the meters appear: in this menu, and optionally as one glyph per channel beside the panel icon |
-| **Capture Source** | *Automatic* creates and captures the virtual sink; or any sink's monitor, or any source |
+| **Capture Source** | Choose automatic monitor capture, the native PipeWire sink, an existing output's monitor or a named input |
 | **Output Device** | Where the bitstream goes. Each sink is annotated `✓ passthrough`, `✓ passthrough (enable)`, `~ PCM carrier` or `✗`, so the choice is informed rather than a guess from the name. *Automatic* picks the best digital sink. Below the separator, the ALSA devices for the direct transport |
-| **Channels** | Capture width. `8-channel source → 5.1` is labelled that way because AC-3 and DTS have no 7.1 mode |
-| **Codec** | Dolby Digital (AC-3) or DTS |
-| **Bitrate** | Per codec; 640k is the most AC-3 allows, 1509k the most a DTS burst can hold |
+| **Channels** | Stereo, 5.1 or 8-channel capture. DTS-HD MA preserves 7.1. The other encoders fold 8 channels into 5.1 |
+| **Codec** | Dolby Digital, DTS Core, Dolby Digital Plus, Dolby TrueHD or DTS-HD Master Audio |
+| **Bitrate** | Rates available for the selected codec and sample rate. Lossless modes choose the bitrate automatically |
 | **Transport** | PipeWire passthrough, PCM carrier, or direct ALSA |
 | **Latency** | Output ring size by name, or *Custom…* for the slider |
 | **Self-Test Tones** | Replaces capture with a distinct tone per channel |
@@ -71,10 +74,7 @@ encoder, labelled by surround position:
 
 Each bar is twenty segments of 3 dB from −60 dBFS, with a peak mark that falls
 back over about a second, and a `!` beside a reading above −1 dB, where a
-capture is about to clip. They meter the six channels feeding the encoder, not
-the S/PDIF output: by the time audio reaches the output it is a bitstream, and
-its "levels" would be the entropy of compressed data rather than anything
-audible.
+capture is about to clip. The meters show the captured PCM before encoding.
 
 A tray menu on Linux is not a view but a list of text items exported over
 D-Bus, so the bars are block glyphs rather than drawn, and they update ten
@@ -113,10 +113,8 @@ is the point.
 Every change in the menu or the status window is written at once to
 `~/.config/ac3spdif/settings.ini`, so quitting, logging out or a reboot brings
 the app back exactly as it was. The output buffer and the bitrate are kept per
-codec, under `[ac3]` and `[dts]` in that file: a buffer at the AC-3 floor is
-below the DTS floor, and the two bitrate lists do not even overlap, so one
-shared value would be wrong for whichever codec was not in use when it was
-chosen. Switching codec therefore switches to that codec's own settings, and
+codec in the `[ac3]`, `[dts]`, `[eac3]`, `[truehd]` and `[dtshdma]` groups.
+Switching codec selects that codec's own settings, and
 switching back finds the others untouched. The remaining settings (devices,
 channels, transport, meters, auto-start) are shared.
 
@@ -135,23 +133,36 @@ a half-second gap.
  all system audio
        │
        ▼
- virtual sink ──PipeWire──▶ pcmRing ──feed──▶ libavcodec ──▶ spdifRing ──▶ S/PDIF
- "ac3spdif"                            │       AC-3 / DTS       │         passthrough
+ virtual sink ──PipeWire──▶ pcmRing ──feed──▶ libavcodec ──▶ spdifRing ──▶ S/PDIF or HDMI
+ "ac3spdif"                            │                        │         passthrough
  (created on start,                    │                        │         or direct ALSA
   default output)             drift correction         IEC 61937 framing
 ```
 
 Four things make this work, and each is load-bearing:
 
-**The virtual sink is created by the process and dies with it.** On start the
-engine asks PipeWire for a null sink named `ac3spdif` with exactly the channel
-layout being encoded, makes it the configured default output, and captures its
-monitor. On stop, or if the process is killed, the sink vanishes and the
-previous default comes back. There is no driver to install and nothing to
-configure in a sound settings panel; applications simply see a 5.1 output
-called "AC3SPDIF AC-3 encoder (5.1)".
+**The app owns the virtual playback device.** Automatic capture uses a null
+sink and its monitor. Choose **Capture Source → Native PipeWire sink** to
+send mixed PCM straight to the encoder's input stream. This skips the monitor
+step for every codec, including both DTS-HD MA carrier modes. Applications
+see the same playback device, channel layout and desktop volume controls.
+No driver is required. The native stream stays clocked while players are
+paused so the receiver continues to get encoded silence.
 
-**The output is a PipeWire passthrough stream, not PCM.** The stream offers
+Native mode lasts for the current session by default. Select **Remember
+native sink on next launch** in the same submenu to keep it. Clearing the
+check leaves the current stream running and restores the previous capture
+selection at the next launch. Selecting Automatic or a named source switches
+back immediately and clears the preference. The app stores this choice in
+`remember_native_sink`, independently of auto-start. Installing a background
+service explicitly saves the active mode in its command line.
+
+**Route System Audio to the Encoder** controls the default route for both
+managed modes. Turn it off to route individual players manually. The device
+disappears on exit. A normal stop restores the previous default. Self-test
+tones bypass capture in either mode.
+
+**PipeWire passthrough carries encoded audio.** The stream offers
 only the IEC 958 format for the selected codec. WirePlumber links it in
 passthrough mode, the ALSA sink switches its hardware format, raises the IEC
 60958 channel-status *non-audio* bit that tells a receiver to route the stream
@@ -165,14 +176,14 @@ libavcodec. Encoding is only half the job; the bytes still need the burst
 preamble. Each AC-3 frame becomes exactly 6144 bytes: `Pa=0xF872, Pb=0x4E1F`,
 `Pc` carrying the data type, `Pd` the payload length in bits, then the frame
 byte-swapped for 16-bit transport and zero-padded to the burst. This is the
-same code the `ffmpeg -f spdif` command line runs, so a `--dump` file decodes
-straight back with ffmpeg.
+same code the `ffmpeg -f spdif` command line runs. For the HDMI formats,
+see [Inspecting HDMI dumps](#inspecting-hdmi-dumps).
 
 **Clock drift is corrected in the PCM domain.** When capture and output are
 clocked by different oscillators, one is always slightly faster. A normal audio
 path fixes that by resampling, but a bitstream cannot be resampled: every byte
 of a burst is load-bearing. So the feed thread always hands the encoder exactly
-one frame's worth of samples while varying how many it *consumes* to build it:
+one burst's worth of samples while varying how many it *consumes* to build it:
 consume 1537 and emit 1536 to shed a sample, consume 1535 and repeat the last
 one to add one. The correction is proportional to how far the output ring sits
 from its target, capped by `--max-drift`. On PipeWire the two streams are also
@@ -186,9 +197,11 @@ settles at a few ppm.
   Arch/Manjaro). The direct ALSA transport also works with no sound server at all.
 - A digital output: an S/PDIF (optical or coaxial) port, or HDMI. On HDMI the
   display or receiver must accept the codec; PipeWire reads that from its EDID.
-- ffmpeg's libraries as shipped by the distribution. Fedora's `ffmpeg-free`
-  in the standard repositories includes the AC-3 and DTS encoders and the
-  `spdif` muxer; RPM Fusion is not needed.
+- FFmpeg libraries with the `spdif` muxer and the selected encoder. Run
+  `ac3spdif-probe` to see which encoders are available. The standard build
+  needs `dca` for both DTS modes. DTS-HD MA also uses FFmpeg's DTS decoder.
+  Some distribution builds omit `eac3` or `truehd`. Those modes require
+  a build of libavcodec with the corresponding encoder enabled.
 - For the tray icon on GNOME, the AppIndicator extension
   (`gnome-shell-extension-appindicator`). KDE Plasma, XFCE, MATE and Cinnamon
   show it natively.
@@ -207,14 +220,38 @@ GTK 3 and libappindicator (Ayatana on Debian and Ubuntu). `BUILD_APP=OFF
 ./scripts/build.sh` skips the tray app and the GTK dependency for a headless
 box.
 
+### Native FFmpeg encoder build
+
+The standard build uses the system libraries. When libavcodec exports
+`dtshdma`, the engine selects it by name. Otherwise the engine links the
+same [encoder source](ffmpeg/dtshdma.c) locally and calls the public
+libavcodec API for the DTS core. Both paths produce core plus XLL.
+
+To build and require the native libavcodec encoder, install the normal
+dependencies plus `curl`, `make`, `tar`, `xz`, `sha256sum` and, on x86,
+`nasm`. Run these commands from the repository root.
+
+```sh
+bash scripts/build-ffmpeg.sh
+./build-hd/ac3spdif-probe
+./build-hd/ac3spdif --codec dtshdma --channels 8 --selftest --output none
+```
+
+The script verifies the pinned FFmpeg 8.1.4 source archive, adds
+[`ff_dtshdma_encoder`](ffmpeg/dtshdmaenc.c) to libavcodec, and builds a
+private set of shared libraries and the Linux app under `build-hd/`.
+It runs the tests with the built-in fallback disabled. The system FFmpeg
+installation stays untouched. Keep `build-hd/ffmpeg/lib` with this build.
+Set `FFMPEG_ARCHIVE` to an existing release tarball to build offline.
+
 ### Packages
 
 `scripts/package.sh` builds installable packages into `dist/`, each in a clean
 environment so the result depends only on what the package declares:
 
 ```sh
-./scripts/package.sh rpm       # Fedora:        dist/ac3spdif-0.1.0-2.fc45.x86_64.rpm
-./scripts/package.sh deb       # Ubuntu/Debian: dist/ac3spdif_0.1.0_amd64.deb
+./scripts/package.sh rpm       # Fedora:        dist/ac3spdif-0.2.0-1.fc45.x86_64.rpm
+./scripts/package.sh deb       # Ubuntu/Debian: dist/ac3spdif_0.2.0_amd64.deb
 ./scripts/package.sh flatpak   # any distro:    dist/org.ac3spdif.App.flatpak
 
 sudo dnf install ./dist/ac3spdif-*.rpm
@@ -259,6 +296,24 @@ the device reservation protocol, and what service mode needs (below). A
 # DTS instead, at the lowest buffer its floor allows.
 ./build/ac3spdif --codec dts --prebuffer 4
 
+# HDMI. Check the output list for the selected codec first.
+./build/ac3spdif --codec dtshdma --list
+./build/ac3spdif --codec dtshdma --channels 8
+./build/ac3spdif --codec truehd --channels 6
+./build/ac3spdif --codec eac3 --bitrate 768k
+
+# Direct PCM input from desktop players, with any supported codec.
+# Use --no-default for manual routing and --sink-name to choose the node name.
+# Named --input sources use the separate monitor/source capture path.
+./build/ac3spdif --native-sink --codec dtshdma --channels 6 --output alsa:hdmi:CARD=HDMI,DEV=0
+
+# Direct HDMI. Substitute a device listed by --list.
+./build/ac3spdif --codec dtshdma --channels 8 --output alsa:hdmi:CARD=HDMI,DEV=0
+
+# For receivers that lose lock on high bit rate HDMI, use the actual HDMI
+# device from --list. This mode carries all six channels at 16-bit precision.
+./build/ac3spdif --codec dtshdma --dtshd-192 --channels 6 --output alsa:hdmi:CARD=HDMI,DEV=0
+
 # Stereo, to a named sink.
 ./build/ac3spdif --channels 2 --output alsa_output.usb-Foo-00.iec958-stereo
 
@@ -290,8 +345,8 @@ the bitstream. mpv, VLC, Kodi, Firefox and Chromium all emit discrete 5.1 to a
 **passthrough** (default) is the one to use wherever it is offered. A sink that
 does not list the codec yet, common for S/PDIF ports, has it enabled on the way
 in: the engine writes the IEC 958 codec list through the device route, which
-WirePlumber persists, so `--list` shows `✓ passthrough` from then on. HDMI sinks
-list what the display's EDID allows and are used as they are.
+WirePlumber can persist. Check the receiver's supported formats before
+selecting a mode marked `✓ passthrough (enable)`.
 
 **alsa** opens the ALSA device directly. First it asks WirePlumber to release
 the card over D-Bus (the `org.freedesktop.ReserveDevice1` protocol JACK has
@@ -302,7 +357,7 @@ leaves the desktop while streaming, including any capture device on it, and
 WirePlumber takes it back the moment the process exits. Measured here it takes
 about 100 ms to change hands each way.
 
-**pcm** writes the same bytes into an ordinary 16-bit stereo stream. It only
+**pcm** carries AC-3 or DTS Core in an ordinary 16-bit stereo stream. It only
 survives if the volume is unity end to end and nothing resamples, so the sink's
 levels are forced for the run and put back afterwards, and the stream is marked
 to skip remixing and resampling. The non-audio bit is never set, so the receiver
@@ -322,7 +377,7 @@ reading, a negotiated quantum or a current ring level, not an estimate:
 ```
 latency : capture               128 frames     2.7 ms   stream quantum plus reported delay
 latency : pcm queue               0 frames     0.0 ms   transient
-latency : AC-3 frame           1536 frames    32.0 ms   inherent to the format
+latency : encoder block        1536 frames    32.0 ms   AC-3
 latency : output ring          2048 frames    42.7 ms   what --prebuffer controls
 latency : device               1024 frames    21.3 ms   reported by the output
 latency : TOTAL                4736 frames    98.7 ms   end to end
@@ -330,16 +385,17 @@ latency : TOTAL                4736 frames    98.7 ms   end to end
 
 The output ring is the one knob worth turning. `--latency` picks a size by
 name, `--prebuffer` sets it in bursts directly, and the app has a slider in
-whole bursts, because a burst is one encoded frame and trimming a partial one
-would destroy the alignment the receiver locks onto.
+whole bursts to preserve alignment. The encoder term includes the input
+blocks needed before the first complete burst, including TrueHD lookahead.
+Device and ring delays are converted to capture-rate frames.
 
-| `--latency` | bursts | AC-3 | DTS |
-|---|---|---|---|
-| minimum | 2 | 64 ms | 21 ms |
-| low | 3 | 96 ms | 32 ms |
-| balanced | 4 | 128 ms | 43 ms |
-| safe (default) | 6 | 192 ms | 64 ms |
-| maximum | 12 | 384 ms | 128 ms |
+| `--latency` | bursts | AC-3 / DD+ | DTS Core / DTS-HD MA | TrueHD |
+|---|---|---|---|---|
+| minimum | 2 | 64 ms | 21 ms | 40 ms |
+| low | 3 | 96 ms | 32 ms | 60 ms |
+| balanced | 4 | 128 ms | 43 ms | 80 ms |
+| safe (default) | 6 | 192 ms | 64 ms | 120 ms |
+| maximum | 12 | 384 ms | 128 ms | 240 ms |
 
 How low you can usefully go depends on the device and the codec. Two effects
 set the floor and the larger wins: the encoder hands over a whole burst at a
@@ -377,19 +433,75 @@ a third the length, and the whole pipeline shortens with them.
 
 ## Codecs
 
-`--codec ac3` (default) or `--codec dts`, and a **Codec** submenu in the app.
+Select a mode with `--codec` or the tray's **Codec** submenu. AC-3 is the default.
 
-| | AC-3 | DTS |
-|---|---|---|
-| Frame | 1536 samples | 512 samples |
-| Burst | 6144 bytes | 2048 bytes |
-| Burst duration at 48 kHz | 32 ms | **10.7 ms** |
-| IEC 61937 data type | 1 | 11 |
-| Default bitrate | 640k | 1509k |
-| Offered bitrates | 192k–640k | 754k–1509k |
-| Encoder | libavcodec `ac3` | libavcodec `dca` (experimental) |
+| Mode | Encoded channels | IEC 61937 type | Burst size | Duration at 48 kHz | Bitrate |
+|---|---|---|---:|---:|---|
+| `ac3` | Up to 5.1 | 0x01 | 6,144 bytes | 32 ms | 192–640 kb/s |
+| `dts` | Up to 5.1 | 0x0b | 2,048 bytes | 10.7 ms | 754–1509 kb/s |
+| `eac3` | Up to 5.1 | 0x15 | 24,576 bytes | 32 ms | 192–1024 kb/s, default 640 |
+| `truehd` | Up to 5.1 | 0x16 (MAT) | 61,440 bytes | 20 ms | Lossless |
+| `dtshdma` | Stereo, 5.1 or 7.1 | 0x0411 (DTS Type IV) | 32,768 bytes | 10.7 ms | Lossless |
+| `dtshdma --dtshd-192` | 24-bit stereo or 16-bit 5.1 | 0x0211 (DTS Type IV) | 8,192 bytes | 10.7 ms | Lossless at selected precision |
 
-The bitrates do not overlap. The DTS encoder refuses anything at or below 640k
+**HDMI modes** require a compatible
+HDMI or DisplayPort sink with PipeWire passthrough, or a direct ALSA
+`hdmi:` device. The PCM fallback and optical/coaxial outputs are unavailable
+for these modes. The receiver and the entire HDMI path must support the
+selected format. A listed sink alone cannot confirm receiver support.
+
+DD+ uses a two-channel carrier at four times the input sample rate. The
+maximum offered bitrate is 640 kb/s at 32 kHz, 896 kb/s at 44.1 kHz and
+1024 kb/s at 48 kHz. An unsupported bitrate falls back to the default
+and is logged. The `--device-buffer` value is measured in capture frames
+so the buffer duration stays constant across carrier rates.
+
+TrueHD and DTS-HD MA require 48 kHz input. By default they use a 192 kHz
+eight-channel high bit rate carrier, equivalent to 768,000 IEC 60958 frames
+per second. TrueHD groups 24 access units of 40 samples into each MAT burst.
+The FFmpeg DD+ and TrueHD encoders used here top out at 5.1. They downmix
+8-channel input, as do AC-3 and DTS Core. For high bit rate audio, keep
+the HDMI output in an active video mode with enough bandwidth, such as
+720p60 or 1080p60.
+
+#### DTS-HD MA compatibility mode
+
+If the receiver flickers between DTS and silence, choose a direct ALSA HDMI
+output and select **Codec → DTS-HD MA compatibility**. The tray app saves
+the preference as `carrier_192=true` under `[dtshdma]`. The CLI equivalent
+is `--dtshd-192`. The setting applies to stereo and 5.1 over direct ALSA.
+PipeWire passthrough and 7.1 still use the high bit rate carrier.
+
+The compatibility mode sends DTS-HD over a two-channel 192 kHz carrier.
+The decoded audio can still have six discrete channels. Stereo keeps 24 bits.
+For 5.1, the encoder rounds the input to 16 bits and encodes those samples
+losslessly as independent XLL channels alongside a 768 kb/s DTS core.
+This bounds each burst even for uncompressible audio. Choose the default
+high bit rate mode to keep 24 bits for 5.1 or 7.1.
+
+**DTS-HD MA is experimental.** The encoder writes one 512-sample DTS core and
+one lossless XLL channel set per packet, following sections 7
+and 8 of [ETSI TS 102 114](https://www.etsi.org/deliver/etsi_ts/102100_102199/102114/01.03.01_60/ts_102114v010301p.pdf).
+For 24-bit audio the encoder decodes the core in fixed-point mode and stores the difference
+from each original full-range channel. It stores the LFE and any channels
+that reach the core decoder's clipping limits independently. For 7.1 audio
+the legacy core folds the side and rear pairs into 5.1. XLL stores the four
+original surround channels independently. It uses fixed predictors and
+variable-width linear codes. The lossless comparison starts at the 16- or 24-bit
+integer PCM supplied to the codec, after float conversion and any clock
+correction. Leave `--bitrate` unset for both lossless modes. These modes
+encode channels only, without Atmos or DTS:X metadata.
+
+`test_dtshdma` checks the actual HDMI burst, decodes the core on its own,
+then checks the full stream's profile, CRCs and every sample in all three
+layouts and both carrier sizes. On a Yamaha RX-V571, the Intel HDMI path
+worked with compatibility mode and the AMD HDMI path worked with 24-bit
+5.1 in the default mode. Check the receiver's DTS-HD MA indicator and
+listen for dropouts when testing a different HDMI path.
+
+### S/PDIF bitrate limits
+
+The DTS Core encoder refuses anything at or below 640k
 for 5.1, which is every AC-3 setting, and fails to open rather than degrading.
 A bitrate the codec cannot take is replaced with that codec's default and the
 substitution is logged; the app's bitrate menu only offers what the selected
@@ -401,11 +513,22 @@ emits a stream with no sync pattern in it, not an error, just silently
 unusable. 1411k, the rate DTS discs carry, is the safer choice for a receiver
 of unknown temperament.
 
-**5.1 is the ceiling, and it is the codecs' ceiling.** Neither has a 7.1 mode;
-that arrived with E-AC-3 and DTS-HD, which S/PDIF does not carry. Selecting the
-8-channel capture is still worthwhile when the source emits eight channels,
-because the side pair is folded into the back pair at −3 dB instead of being
-dropped; but what reaches the receiver is 5.1 either way, and the UI says so.
+### Inspecting HDMI dumps
+
+FFmpeg's S/PDIF demuxer cannot unpack all HDMI formats. Use the included
+Python 3 helper on an app dump. This self-test works without an audio device
+or a PipeWire server. Stop it with Ctrl-C after a few seconds.
+
+```sh
+./build/ac3spdif --codec dtshdma --channels 8 --selftest --output none --dump /tmp/ma.spdif
+python3 scripts/unpack-hdmi.py /tmp/ma.spdif > /tmp/ma.dts
+ffprobe -hide_banner -f dts /tmp/ma.dts
+ffmpeg -v error -xerror -err_detect crccheck+explode -f dts -i /tmp/ma.dts -f null -
+```
+
+Look for `DTS-HD MA`, `48000 Hz`, `7.1` and `24 bit`. For DD+ and TrueHD,
+use the same helper and save its output as `.eac3` or `.thd` respectively.
+The helper expects the burst geometry used by this app.
 
 ## Diagnosing a silent speaker
 
@@ -423,7 +546,8 @@ If no channel saw anything, the virtual sink is not receiving system audio:
 check Sound settings shows it as the output, and note that an application that
 was already playing may stay bound to the device it started on; restart
 playback after switching. If the levels are right but the receiver is silent,
-`--dump` the stream and decode it with `ffmpeg -f spdif`: if the file decodes
+`--dump` the stream and decode it with `ffmpeg -f spdif` for AC-3 or DTS Core,
+or [unpack the HDMI dump](#inspecting-hdmi-dumps). If the file decodes
 to the right audio on the right channels, everything upstream of the cable is
 correct. `ac3spdif-probe` shows the codec list, port type and route
 availability of every sink, and the IEC 958 status bytes of every ALSA digital
@@ -462,12 +586,17 @@ End to end on an Intel HDA ALC892 S/PDIF output, Fedora 44, PipeWire 1.6.9:
 - DTS negotiated the same way at 1509k, 94 bursts a second.
 - The direct ALSA transport took the card from WirePlumber in about 100 ms,
   streamed with 128-frame periods, and handed it back on exit.
-- The framing test encodes a second of audio through both codecs and checks
-  every burst's preamble, data type and length; it runs under `ctest`.
 
-Not yet verified, for want of hardware rather than effort: a receiver's front
-panel saying "Dolby Digital", and HDMI output to a receiver rather than a
-television. Everything upstream of the cable is confirmed correct.
+Software tests cover framing for all five codecs. A separate test played
+two seconds of 24-bit 7.1 PCM through a PipeWire 1.4.2 virtual sink and
+recovered the original PCM byte for byte from the DTS-HD MA dump. The
+[compatibility notes](#dts-hd-ma-compatibility-mode) cover receiver testing.
+
+For an end-to-end native sink test, run
+`bash tests/native-sink.sh ./build/ac3spdif` with PipeWire's command-line
+tools, Python 3 and the FFmpeg CLI installed. It starts a private server,
+links synthetic playback, checks channel levels and decodes all five formats.
+It leaves your desktop routing and HDMI devices alone.
 
 ## Things worth knowing
 
@@ -489,4 +618,6 @@ This project is MIT licensed; see `LICENSE`. It links dynamically against the
 ffmpeg libraries shipped by your distribution (libavcodec, libavformat,
 libavutil, libswresample), which are LGPL-2.1+ or GPL depending on how the
 distribution built them, and against libpipewire, alsa-lib, GLib, GTK and
-libappindicator under their own licences. Nothing from ffmpeg is bundled.
+libappindicator under their own licences. The optional private FFmpeg build
+downloads its upstream sources separately and links the resulting LGPL
+libraries dynamically.

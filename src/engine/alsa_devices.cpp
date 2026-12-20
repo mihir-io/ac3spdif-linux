@@ -1,6 +1,7 @@
 #include "engine/alsa_devices.h"
 
 #include <alsa/asoundlib.h>
+#include <alsa/asoundef.h>
 
 #include <cstdlib>
 #include <cstring>
@@ -8,6 +9,8 @@
 #include "engine/log.h"
 
 namespace ac3spdif {
+
+bool is_alsa_hdmi(const std::string& pcm_name) { return pcm_name.starts_with("hdmi:"); }
 
 std::vector<AlsaPcm> alsa_digital_pcms() {
     std::vector<AlsaPcm> out;
@@ -17,7 +20,7 @@ std::vector<AlsaPcm> alsa_digital_pcms() {
         char* name = snd_device_name_get_hint(*h, "NAME");
         char* desc = snd_device_name_get_hint(*h, "DESC");
         char* ioid = snd_device_name_get_hint(*h, "IOID");
-        if (name && (std::strncmp(name, "iec958:", 7) == 0 || std::strncmp(name, "hdmi:", 5) == 0)
+        if (name && (std::strncmp(name, "iec958:", 7) == 0 || is_alsa_hdmi(name))
             && (!ioid || std::strcmp(ioid, "Output") == 0)) {
             AlsaPcm pcm;
             pcm.name = name;
@@ -53,12 +56,20 @@ int alsa_card_index(const std::string& pcm_name) {
 
 std::string alsa_iec958_name(const std::string& pcm_name, int sample_rate) {
     if (pcm_name.find("AES0") != std::string::npos) return pcm_name;
-    if (pcm_name.rfind("iec958:", 0) != 0 && pcm_name.rfind("hdmi:", 0) != 0) return pcm_name;
+    if (!pcm_name.starts_with("iec958:") && !is_alsa_hdmi(pcm_name)) return pcm_name;
     // AES0: consumer, non-audio, copyright not asserted. AES1: original,
     // category "PCM coder". AES3: the sampling frequency code.
-    const char* fs = sample_rate == 44100 ? "0x00" : sample_rate == 32000 ? "0x03" : "0x02";
+    int fs = IEC958_AES3_CON_FS_NOTID;
+    switch (sample_rate) {
+        case 32000: fs = IEC958_AES3_CON_FS_32000; break;
+        case 44100: fs = IEC958_AES3_CON_FS_44100; break;
+        case 48000: fs = IEC958_AES3_CON_FS_48000; break;
+        case 176400: fs = IEC958_AES3_CON_FS_176400; break;
+        case 192000: fs = IEC958_AES3_CON_FS_192000; break;
+        case 768000: fs = IEC958_AES3_CON_FS_768000; break;
+    }
     std::string sep = pcm_name.back() == ':' ? "" : ",";
-    return pcm_name + sep + "AES0=0x06,AES1=0x82,AES2=0x00,AES3=" + fs;
+    return fmt("{}{}AES0=0x06,AES1=0x82,AES2=0x00,AES3=0x{:02x}", pcm_name, sep, fs);
 }
 
 std::string alsa_iec958_status(int card_index) {
@@ -82,7 +93,15 @@ std::string alsa_iec958_status(int card_index) {
         bool non_audio = iec.status[0] & 0x02;
         bool professional = iec.status[0] & 0x01;
         int fs = iec.status[3] & 0x0f;
-        const char* rate = fs == 0x02 ? "48000" : fs == 0x00 ? "44100" : fs == 0x03 ? "32000" : "other";
+        const char* rate = "other";
+        switch (fs) {
+            case IEC958_AES3_CON_FS_32000: rate = "32000"; break;
+            case IEC958_AES3_CON_FS_44100: rate = "44100"; break;
+            case IEC958_AES3_CON_FS_48000: rate = "48000"; break;
+            case IEC958_AES3_CON_FS_176400: rate = "176400"; break;
+            case IEC958_AES3_CON_FS_192000: rate = "192000"; break;
+            case IEC958_AES3_CON_FS_768000: rate = "768000"; break;
+        }
         out = fmt("AES0=0x{:02x} AES1=0x{:02x} AES2=0x{:02x} AES3=0x{:02x} ({}, {}, {} Hz)",
                   iec.status[0], iec.status[1], iec.status[2], iec.status[3],
                   professional ? "professional" : "consumer", non_audio ? "non-audio" : "audio", rate);

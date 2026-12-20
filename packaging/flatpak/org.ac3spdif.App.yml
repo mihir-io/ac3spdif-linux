@@ -58,4 +58,5 @@ modules:
           - .cache
           - .flatpak-builder
           - build
+          - build-hd
           - dist

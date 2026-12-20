@@ -10,11 +10,9 @@
   </developer>
   <description>
     <p>
-      AC3SPDIF captures all system audio, encodes it to AC-3 (Dolby Digital) or
-      DTS in real time, and bitstreams the result out an S/PDIF or HDMI
-      interface as an IEC 61937 data burst, so a receiver decodes 5.1 itself
-      instead of being handed stereo PCM. It is what sound cards on other
-      platforms call Dolby Digital Live or DTS Connect.
+      AC3SPDIF captures system audio and encodes it in real time for a surround
+      receiver. Choose Dolby Digital or DTS Core over S/PDIF or HDMI. HDMI also
+      carries Dolby Digital Plus, Dolby TrueHD and experimental DTS-HD Master Audio.
     </p>
     <p>
       A virtual PipeWire sink becomes the system output; whatever plays into it
@@ -26,7 +24,8 @@
       login.
     </p>
     <ul>
-      <li>AC-3 at up to 640 kb/s and DTS at up to 1536 kb/s, 5.1 or stereo</li>
+      <li>AC-3 at up to 640 kb/s and DTS Core at up to 1509 kb/s, 5.1 or stereo</li>
+      <li>48 kHz HDMI encoding up to 5.1 for DD+ and TrueHD or 7.1 for DTS-HD MA</li>
       <li>Native PipeWire passthrough or direct ALSA transport</li>
       <li>Clock drift correction so two independent audio clocks stay in step</li>
       <li>A self-test tone per channel to verify the receiver end</li>
@@ -62,6 +61,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-20">
+      <description>
+        <p>Use a native PipeWire playback sink for any codec and choose whether to remember it on launch. HDMI output now includes Dolby Digital Plus, TrueHD and experimental DTS-HD Master Audio.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-09-25">
       <description>
         <p>First release: AC-3 and DTS encoding, PipeWire passthrough and direct ALSA transports, tray app and command line.</p>

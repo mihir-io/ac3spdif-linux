@@ -51,9 +51,12 @@ struct MenuItems {
     GtkWidget* meters_in_menu = nullptr;
     GtkWidget* meters_in_panel = nullptr;
     std::vector<std::pair<std::string, GtkWidget*>> capture;     // value, item
+    GtkWidget* native_sink = nullptr;
+    GtkWidget* remember_native_sink = nullptr;
     std::vector<OutputEntry> output;
     std::map<int, GtkWidget*> channels;
     std::map<Codec, GtkWidget*> codec;
+    GtkWidget* dtshd_192 = nullptr;
     GtkWidget* bitrate_auto = nullptr;
     std::vector<std::pair<std::pair<Codec, std::string>, GtkWidget*>> bitrates;
     std::map<Transport, GtkWidget*> transport;

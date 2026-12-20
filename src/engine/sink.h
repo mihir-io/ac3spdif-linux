@@ -27,10 +27,9 @@ public:
     virtual std::string format_label() const = 0;
     virtual std::string stream_label() const = 0;
     virtual bool is_pcm_carrier() const = 0;
-    // Frames the device asks for per request, which sets the smallest ring
-    // that can satisfy it.
+    // Both counts are carrier frames. HDMI runs at 4x the capture rate.
     virtual int request_frames() const = 0;
-    // Measured delay between the ring and the wire, in frames.
+    // Measured delay between the ring and the wire.
     virtual int64_t device_delay_frames() = 0;
     virtual bool failed() const = 0;
     virtual std::string error() const = 0;

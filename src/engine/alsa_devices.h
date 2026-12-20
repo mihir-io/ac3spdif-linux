@@ -14,6 +14,8 @@ struct AlsaPcm {
 
 // Every iec958: and hdmi: playback PCM ALSA knows about.
 std::vector<AlsaPcm> alsa_digital_pcms();
+// ALSA exposes both HDMI and DisplayPort audio through hdmi: PCM names.
+bool is_alsa_hdmi(const std::string& pcm_name);
 // The card index behind a PCM name (CARD=name, CARD=N, hw:N,...), or -1.
 int alsa_card_index(const std::string& pcm_name);
 // The name with the IEC 958 channel-status arguments appended, unless it

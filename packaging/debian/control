@@ -27,11 +27,9 @@ Depends: ${shlibs:Depends}, ${misc:Depends}
 Recommends: pipewire, wireplumber
 Suggests: gnome-shell-extension-appindicator
 Description: Dolby Digital Live and DTS Connect for Linux
- Captures all system audio, encodes it to AC-3 (Dolby Digital) or DTS in real
- time, and bitstreams the result out an S/PDIF or HDMI interface as an IEC
- 61937 data burst, so a receiver decodes 5.1 itself instead of being handed
- stereo PCM. What sound cards on other platforms call Dolby Digital Live or
- DTS Connect.
+ Captures system audio and encodes it in real time for a surround receiver.
+ AC-3 and DTS Core work over S/PDIF or HDMI. HDMI also carries Dolby Digital
+ Plus, Dolby TrueHD and experimental DTS-HD Master Audio up to 7.1.
  .
  A virtual PipeWire sink becomes the system output; whatever plays into it is
  encoded in-process with ffmpeg's libraries and sent as a native passthrough

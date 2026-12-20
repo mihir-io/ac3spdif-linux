@@ -1,3 +1,10 @@
+ac3spdif (0.2.0) unstable; urgency=medium
+
+  * Add the native PipeWire encoder sink with optional persistence.
+  * Add Dolby Digital Plus, TrueHD and experimental DTS-HD MA over HDMI.
+
+ -- Mihir Joshi <mihir3535@gmail.com>  Sun, 20 Dec 2026 16:00:00 -0500
+
 ac3spdif (0.1.0) unstable; urgency=medium
 
   * First release.

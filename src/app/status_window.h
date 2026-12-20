@@ -20,9 +20,10 @@ namespace ac3spdif {
 
 class StatusWindow {
 public:
-    StatusWindow(GtkApplication* app);
+    StatusWindow(GtkApplication* app, bool window_controls);
 
     std::function<void()> on_toggle;
+    std::function<void()> on_quit;
     std::function<void(int)> on_latency_changed;   // bursts; fires on every movement
     // Called by the meter timer to fetch fresh levels.
     std::function<std::vector<float>()> live_levels;
@@ -30,6 +31,7 @@ public:
     void update(const EngineStatus& status, int prebuffer_target, int captured_channels, int sample_rate);
     void configure_latency(int bursts, int floor, const std::string& floor_source, int sample_rate, Codec codec);
     void append_log(const std::string& line);
+    void set_controls_menu(GtkWidget* menu);
     void show();
     GtkWindow* window() const { return GTK_WINDOW(window_); }
 
@@ -48,6 +50,7 @@ private:
     GtkWidget* slider_readout_ = nullptr;
     GtkWidget* slider_note_ = nullptr;
     GtkWidget* action_button_ = nullptr;
+    GtkWidget* settings_button_ = nullptr;
     GtkWidget* log_view_ = nullptr;
     GtkTextBuffer* log_buffer_ = nullptr;
     guint meter_timer_ = 0;

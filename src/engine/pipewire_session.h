@@ -175,5 +175,6 @@ std::vector<RankedSink> ranked_bitstream_sinks(const Snapshot& snap, Codec codec
 std::string capability_label(const Snapshot& snap, const NodeInfo& sink, Codec codec);
 std::string port_type_of(const Snapshot& snap, const NodeInfo& sink);
 bool is_digital_port(const std::string& port_type);
+bool is_hdmi_or_displayport(const std::string& port_type);
 
 }  // namespace ac3spdif

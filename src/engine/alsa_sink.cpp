@@ -13,7 +13,7 @@ namespace ac3spdif {
 
 AlsaSink::AlsaSink(const Config& config, ByteRing& ring, std::string pcm_name, LogSink log)
     : config_(config), ring_(ring), pcm_name_(std::move(pcm_name)), log_(std::move(log)) {
-    full_name_ = alsa_iec958_name(pcm_name_, config_.sample_rate);
+    full_name_ = alsa_iec958_name(pcm_name_, config_.iec60958_rate());
     description_ = pcm_name_;
     for (const auto& pcm : alsa_digital_pcms())
         if (pcm.name == pcm_name_) description_ = pcm.description + " (" + pcm_name_ + ")";
@@ -54,12 +54,13 @@ void AlsaSink::prepare() {
     snd_pcm_hw_params_any(pcm_, hw);
     if ((err = snd_pcm_hw_params_set_access(pcm_, hw, SND_PCM_ACCESS_RW_INTERLEAVED)) < 0
         || (err = snd_pcm_hw_params_set_format(pcm_, hw, SND_PCM_FORMAT_S16_LE)) < 0
-        || (err = snd_pcm_hw_params_set_channels(pcm_, hw, 2)) < 0
-        || (err = snd_pcm_hw_params_set_rate(pcm_, hw, static_cast<unsigned>(config_.sample_rate), 0)) < 0)
-        throw Failure(fmt("{} cannot do 16-bit stereo at {} Hz: {}", pcm_name_, config_.sample_rate,
+        || (err = snd_pcm_hw_params_set_channels(pcm_, hw, config_.carrier_channels())) < 0
+        || (err = snd_pcm_hw_params_set_rate(pcm_, hw, config_.carrier_rate(), 0)) < 0)
+        throw Failure(fmt("{} cannot do 16-bit {}ch at {} Hz: {}", pcm_name_,
+                          config_.carrier_channels(), config_.carrier_rate(),
                           snd_strerror(err)));
-    snd_pcm_uframes_t period = static_cast<snd_pcm_uframes_t>(std::max(64, config_.device_buffer_frames / 4));
-    snd_pcm_uframes_t buffer = static_cast<snd_pcm_uframes_t>(config_.device_buffer_frames);
+    snd_pcm_uframes_t period = std::max(64, config_.device_buffer_frames / 4) * carrier_rate_factor(config_.codec);
+    snd_pcm_uframes_t buffer = config_.carrier_buffer_frames();
     int dir = 0;
     snd_pcm_hw_params_set_period_size_near(pcm_, hw, &period, &dir);
     snd_pcm_hw_params_set_buffer_size_near(pcm_, hw, &buffer);
@@ -79,7 +80,9 @@ void AlsaSink::prepare() {
     snd_pcm_sw_params_set_avail_min(pcm_, sw, period);
     snd_pcm_sw_params(pcm_, sw);
 
-    format_label_ = fmt("{} Hz S16_LE 2ch, period {} frames, buffer {} frames", config_.sample_rate,
+    format_label_ = fmt("{} {} Hz S16_LE {}ch, period {} frames, buffer {} frames",
+                        codec_short_name(config_.codec), config_.carrier_rate(),
+                        config_.carrier_channels(),
                         period_frames_, buffer_frames_);
     int card_for_status = alsa_card_index(pcm_name_);
     std::string status = alsa_iec958_status(card_for_status);
@@ -111,27 +114,30 @@ void AlsaSink::stop() {
 // Blocking writes of one period at a time: the kernel paces this thread, and
 // the ring upstream absorbs the encoder's burst-sized deliveries.
 void AlsaSink::writer_loop() {
-    const size_t period_bytes = static_cast<size_t>(period_frames_) * kCarrierBytesPerFrame;
+    const size_t period_bytes = static_cast<size_t>(period_frames_) * config_.carrier_stride();
     std::vector<uint8_t> chunk(period_bytes);
     while (running_.load()) {
         size_t shortfall = ring_.read_zero_padded(chunk.data(), period_bytes);
-        snd_pcm_sframes_t written = snd_pcm_writei(pcm_, chunk.data(), static_cast<snd_pcm_uframes_t>(period_frames_));
-        if (written == -EPIPE) {
-            xruns_.fetch_add(1);
-            underrun_.fetch_add(period_bytes);
-            snd_pcm_prepare(pcm_);
-            continue;
-        }
-        if (written < 0) {
-            written = snd_pcm_recover(pcm_, static_cast<int>(written), 1);
-            if (written < 0) {
-                error_ = fmt("ALSA write failed: {}", snd_strerror(static_cast<int>(written)));
+        int offset = 0;
+        while (offset < period_frames_ && running_.load()) {
+            snd_pcm_sframes_t written = snd_pcm_writei(pcm_, chunk.data() + offset * config_.carrier_stride(),
+                                                       period_frames_ - offset);
+            if (written > 0) {
+                offset += static_cast<int>(written);
+                rendered_.fetch_add(static_cast<uint64_t>(written) * config_.carrier_stride());
+                continue;
+            }
+            if (written == -EPIPE) {
+                xruns_.fetch_add(1);
+                underrun_.fetch_add(period_bytes);
+            }
+            int err = snd_pcm_recover(pcm_, static_cast<int>(written), 1);
+            if (err < 0) {
+                error_ = fmt("ALSA write failed: {}", snd_strerror(err));
                 failed_.store(true);
                 return;
             }
-            continue;
         }
-        rendered_.fetch_add(static_cast<uint64_t>(written) * kCarrierBytesPerFrame);
         underrun_.fetch_add(shortfall);
         snd_pcm_sframes_t delay = 0;
         if (snd_pcm_delay(pcm_, &delay) == 0) delay_frames_.store(delay);

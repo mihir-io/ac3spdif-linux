@@ -34,7 +34,7 @@ public:
 
     uint64_t rendered_bytes() const override { return rendered_.load(std::memory_order_relaxed); }
     uint64_t underrun_bytes() const override { return underrun_.load(std::memory_order_relaxed); }
-    double bytes_per_second() const override { return config_.sample_rate * 4.0; }
+    double bytes_per_second() const override { return config_.wire_bytes_per_second(); }
     std::string device_name() const override { return description_; }
     std::string carrier_label() const override { return "alsa"; }
     std::string format_label() const override { return format_label_; }
